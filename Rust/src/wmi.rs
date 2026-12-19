@@ -101,6 +101,7 @@ pub struct Scope{service:Obj}
 impl Scope{
  pub fn connect(ns:&str)->R<Self>{let locator=Obj::create("WbemScripting.SWbemLocator")?;let service=locator.call("ConnectServer",vec![Val::string(".")?,Val::string(ns)?])?.obj()?;let sec=service.get("Security_")?.obj()?;sec.put("ImpersonationLevel",Val::int(3))?;Ok(Self{service})}
  pub fn query(&self,q:&str)->R<Vec<Obj>>{collection(self.service.call("ExecQuery",vec![Val::string(q)?,Val::string("WQL")?,Val::int(0)])?.obj()?)}
+ pub fn instances(&self,cls:&str)->R<Vec<Obj>>{collection(self.service.call("InstancesOf",vec![Val::string(cls)?,Val::int(0)])?.obj()?)}
  pub fn get(&self,path:&str)->R<Obj>{self.service.call("Get",vec![Val::string(path)?])?.obj()}
  pub fn one(&self,cls:&str)->R<Obj>{one(self.query(&format!("SELECT * FROM {cls}"))?,cls)}
  pub fn new_obj(&self,cls:&str)->R<Obj>{self.get(cls)?.call("SpawnInstance_",vec![])?.obj()}
@@ -123,5 +124,8 @@ pub fn self_test()->R<()>{
  let _com=Apartment::init()?;
  let s=Scope::connect(r"root\cimv2")?;let os=one(s.query("SELECT Caption,Version FROM Win32_OperatingSystem")?,"OS")?;
  if os.text("Version")?.is_empty(){return Err("WMI empty OS version".into());}
+ let inst=one(s.instances("Win32_OperatingSystem")?,"OS instance enumeration")?;
+ if inst.text("Version")?!=os.text("Version")?{return Err("WMI InstancesOf test".into())}
+ if Val::raw(18,69).text()? != "69"||Val::raw(2,101).text()? != "101"{return Err("CIM Char16 numeric variant test".into())}
  let v=Val::strings(&["test".into(),"another".into()])?;if v.list()?!=vec!["test".to_owned(),"another".to_owned()]{return Err("SAFEARRAY test".into());}Ok(())
 }

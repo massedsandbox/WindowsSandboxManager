@@ -27,7 +27,20 @@ pub fn unique()->String{format!("{}-{}",std::process::id(),SystemTime::now().dur
 fn mode_ok(m:&str)->bool{matches!(m,"win10"|"win11"|"win11-21h2")}
 fn safe_token(s:&str)->bool{!s.is_empty()&&s.len()<100&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')}
 pub fn lock()->R<fs::File>{let r=root()?;fs::create_dir_all(&r).map_err(err)?;safe_dir(&r)?;fs::OpenOptions::new().read(true).write(true).create(true).share_mode(0).open(r.join("operations.lock")).map_err(|e|format!("Another Rust VM operation may be in progress: {e}"))}
-pub fn folder(mode:&str)->R<PathBuf>{if !mode_ok(mode){return Err("Invalid profile".into())}let p=root()?.join(mode);fs::create_dir(&p).map_err(|e|format!("Profile folder already exists or cannot be created; no files overwritten: {e}"))?;safe_dir(&p)?;Ok(p)}
+pub fn check_new_folder(mode:&str)->R<PathBuf>{
+ if !mode_ok(mode){return Err("Invalid profile".into())}
+ let p=root()?.join(mode);
+ match fs::symlink_metadata(&p){
+  Ok(_)=>Err(format!("Profile directory already exists: {}. No files overwritten. If this is a failed preparation, keep it as a backup; only move it after verifying no registered VM or mounted virtual disk uses it.",p.display())),
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(p),
+  Err(e)=>Err(err(e)),
+ }
+}
+pub fn folder(mode:&str)->R<PathBuf>{
+ let p=check_new_folder(mode)?;
+ fs::create_dir(&p).map_err(|e|format!("Could not create new profile directory; no files overwritten: {e}"))?;
+ safe_dir(&p)?;Ok(p)
+}
 pub struct Profile{pub mode:String,pub id:String,pub tag:String,pub folder:PathBuf,pub parent:Option<PathBuf>,pub parent_len:u64,pub parent_write:u64,pub ready:bool,pub capacity:u64,pub budget:u64,pub fixed:bool,pub snapshot:String,pub lab:bool,pub maintenance:bool}
 impl Profile{
  pub fn name(&self)->String{format!("WSM-Rust-{}-{}",self.mode,self.tag)}
@@ -38,9 +51,61 @@ impl Profile{
  pub fn save(&self)->R<()> {safe_dir(&self.folder)?;let parent=self.parent.as_ref().map(|p|p.to_str().unwrap_or("")).unwrap_or("");if parent.contains(['\n','\r']){return Err("Invalid parent path".into())}let data=format!("WSM-RUST-1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",self.mode,self.id,self.tag,parent,self.parent_len,self.parent_write,self.ready as u8,self.capacity,self.budget,self.fixed as u8,self.snapshot,self.lab as u8,self.maintenance as u8);let tmp=self.folder.join(format!("profile-{}.tmp",unique()));let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(err)?;f.write_all(data.as_bytes()).map_err(err)?;f.sync_all().map_err(err)?;drop(f);let dst=self.folder.join("profile.txt");if dst.exists(){safe_file(&dst)?;}if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&dst).as_ptr(),1|8)}==0{return Err(err(std::io::Error::last_os_error()));}Ok(())}
  pub fn load(mode:&str)->R<Self>{if !mode_ok(mode){return Err("Invalid profile".into())}let folder=root()?.join(mode);let path=folder.join("profile.txt");if safe_file(&path)?.len()>16384{return Err("Invalid profile file".into())}let s=fs::read_to_string(path).map_err(err)?;let a:Vec<_>=s.lines().collect();if a.len()!=14||a[0]!="WSM-RUST-1"||a[1]!=mode||!safe_token(a[2])||!safe_token(a[3]){return Err("Profile invalid".into())}fn n(s:&str)->R<u64>{s.parse().map_err(err)}fn b(s:&str)->R<bool>{match s{"0"=>Ok(false),"1"=>Ok(true),_=>Err("Invalid boolean".into())}}Ok(Self{mode:mode.into(),id:a[2].into(),tag:a[3].into(),folder,parent:if a[4].is_empty(){None}else{Some(PathBuf::from(a[4]))},parent_len:n(a[5])?,parent_write:n(a[6])?,ready:b(a[7])?,capacity:n(a[8])?,budget:n(a[9])?,fixed:b(a[10])?,snapshot:a[11].into(),lab:b(a[12])?,maintenance:b(a[13])?})}
 }
+// Read-only SCM diagnostics. The launcher never starts/stops system services
+// or changes feature state, UAC, or WMI access-control settings by itself.
+type Handle=isize;
+#[repr(C)] struct ServiceStatus{kind:u32,state:u32,accepted:u32,win32_exit:u32,service_exit:u32,checkpoint:u32,wait_hint:u32}
+#[link(name="advapi32")]extern "system"{
+ fn OpenSCManagerW(machine:*const u16,database:*const u16,access:u32)->Handle;
+ fn OpenServiceW(manager:Handle,name:*const u16,access:u32)->Handle;
+ fn QueryServiceStatus(service:Handle,status:*mut ServiceStatus)->i32;
+ fn CloseServiceHandle(handle:Handle)->i32;
+}
+#[link(name="shell32")]extern "system"{fn IsUserAnAdmin()->i32;}
+pub fn elevated_admin()->bool{unsafe{IsUserAnAdmin()!=0}}
+fn vmms_state()->Result<u32,u32>{unsafe{
+ let last=||std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+ let scm=OpenSCManagerW(std::ptr::null(),std::ptr::null(),1);if scm==0{return Err(last())}
+ let service=OpenServiceW(scm,wide(Path::new("vmms")).as_ptr(),4);
+ if service==0{let code=last();CloseServiceHandle(scm);return Err(code)}
+ let mut status:ServiceStatus=std::mem::zeroed();
+ let ok=QueryServiceStatus(service,&mut status);let code=if ok==0{last()}else{0};
+ CloseServiceHandle(service);CloseServiceHandle(scm);
+ if ok==0{Err(code)}else{Ok(status.state)}
+}}
+fn service_hint(admin:bool,state:Result<u32,u32>)->&'static str{
+ if !admin{return "Hyper-V access requires an elevated administrator session for WSM operations. Use the application's administrator prompt or Run as administrator."}
+ match state{
+  Err(1060)=>"Hyper-V Virtual Machine Management (vmms) is not installed. Enable the full Hyper-V Windows feature on a supported edition and restart.",
+  Ok(1)=>"Hyper-V Virtual Machine Management (vmms) is stopped. Check its status in services.msc and start it manually if Hyper-V is installed.",
+  Ok(2)=>"Hyper-V Virtual Machine Management (vmms) is starting. Wait a moment, then retry.",
+  Ok(4)=>"VMMS is running, but the Hyper-V WMI provider returned no usable service. Check Windows Hyper-V feature and service health; do not disable UAC or security policy.",
+  Ok(_)=>"Hyper-V Virtual Machine Management (vmms) is not ready. Check services.msc and retry once running.",
+  Err(_)=>"Cannot read the VMMS service state. Check Hyper-V installation and service permissions.",
+ }
+}
+fn hv_error(detail:&str)->String{format!("{}\n\nHyper-V diagnostic: {detail}\nOriginal Windows Sandbox uses a separate launcher path.",service_hint(elevated_admin(),vmms_state()))}
+pub fn self_test()->bool{
+ service_hint(false,Ok(4)).contains("administrator")&&service_hint(true,Err(1060)).contains("not installed")&&service_hint(true,Ok(1)).contains("stopped")&&service_hint(true,Ok(2)).contains("starting")&&service_hint(true,Ok(4)).contains("WMI provider")
+}
 pub struct Hv{pub scope:Scope,svc:Obj}
 impl Hv{
- pub fn new()->R<Self>{let scope=Scope::connect(r"root\virtualization\v2")?;let svc=scope.one("Msvm_VirtualSystemManagementService")?;Ok(Self{scope,svc})}
+ pub fn new()->R<Self>{
+  const CLS:&str="Msvm_VirtualSystemManagementService";
+  let scope=Scope::connect(r"root\virtualization\v2").map_err(|e|hv_error(&e))?;
+  let mut rows=scope.query("SELECT * FROM Msvm_VirtualSystemManagementService").map_err(|e|hv_error(&e))?;
+  // An empty result is common when the provider/service is not yet ready or
+  // UAC filters access. Never pick an arbitrary service, even on fallback.
+  if rows.is_empty()&&elevated_admin()&&matches!(vmms_state(),Ok(2|4)){
+   for _ in 0..4{
+    rows=scope.instances(CLS).map_err(|e|hv_error(&e))?;
+    if !rows.is_empty(){break}
+    thread::sleep(Duration::from_millis(250));
+   }
+  }
+  let svc=one(rows,CLS).map_err(|e|hv_error(&e))?;
+  Ok(Self{scope,svc})
+ }
  fn settings_list(&self,vm:&Obj)->R<Vec<Obj>>{self.scope.query(&format!("SELECT * FROM Msvm_VirtualSystemSettingData WHERE VirtualSystemIdentifier={}",quote(&vm.text("Name")?)))}
  fn settings(&self,vm:&Obj)->R<Obj>{let mut out=Vec::new();for s in self.settings_list(vm)?{if s.text("VirtualSystemType")?.eq_ignore_ascii_case("Microsoft:Hyper-V:System:Realized"){out.push(s)}}one(out,"realized settings")}
  fn resources(&self,vm:&Obj,cls:&str)->R<Vec<Obj>>{self.settings(vm)?.related(cls)}

@@ -15,6 +15,8 @@ type H=isize;
 #[link(name="kernel32")]extern "system"{
  fn CloseHandle(h:H)->i32;fn QueryDosDeviceW(name:*const u16,p:*mut u16,max:u32)->u32;
  fn GetDriveTypeW(p:*const u16)->u32;
+ fn CreateFileW(name:*const u16,access:u32,share:u32,security:*const core::ffi::c_void,creation:u32,flags:u32,template:H)->H;
+ fn DeviceIoControl(h:H,code:u32,input:*const core::ffi::c_void,input_len:u32,output:*mut core::ffi::c_void,output_len:u32,returned:*mut u32,overlap:*mut core::ffi::c_void)->i32;
 }
 fn wide(p:&Path)->Vec<u16>{p.as_os_str().encode_wide().chain(Some(0)).collect()}
 fn check(code:u32,action:&str)->R<()>{if code==0{Ok(())}else{Err(format!("{action}: Win32 {code}"))}}
@@ -44,15 +46,81 @@ impl<'a> Guest<'a>{
  fn letter(&self,k:&str)->R<PathBuf>{let part=self.part(k)?;self.letter_for(part,k)}
  fn letter_for(&self,part:Obj,k:&str)->R<PathBuf>{
   let idx=part.num("PartitionNumber")?;let verified=||->R<Obj>{let mut matches=Vec::new();for p in self.parts()?{if p.num("PartitionNumber")?==idx&&Self::kind(&p,k)?{matches.push(p)}}let p=one(matches,"exact GPT partition")?;if p.num("DiskNumber")?!=self.num||p.boolean("IsBoot")?||p.boolean("IsSystem")?{return Err("Unsafe partition".into())}Ok(p)};
-  let mut part=verified()?;let mut l=part.text("DriveLetter")?;if !valid_letter(&l){self.s.method(&part,"AddAccessPath",vec![("AssignDriveLetter",Val::bool(true))])?;part=verified()?;l=part.text("DriveLetter")?;}if !valid_letter(&l){return Err("Drive letter unverified".into())}
-  let mut matches=Vec::new();for p in self.s.query("SELECT * FROM MSFT_Partition")?{if p.text("DriveLetter")?.eq_ignore_ascii_case(&l){matches.push(p)}}let p=one(matches,"drive letter ownership")?;let root=PathBuf::from(format!(r"{l}:\"));let sys=std::env::var("SystemRoot").map_err(err)?;let system_drive=sys.get(..3).ok_or("SystemRoot unavailable")?;
-  if p.num("DiskNumber")?!=self.num||p.num("PartitionNumber")?!=idx||hyper::same(&root,Path::new(system_drive)){return Err("Host drive safeguard".into())}self.disk()?;Ok(root)
+  let part=verified()?;
+  if drive_letter(&part.text("DriveLetter")?)?.is_none(){
+   self.s.method(&part,"AddAccessPath",vec![("AssignDriveLetter",Val::bool(true))])?;
+  }
+  // The storage provider may publish the new letter asynchronously. Wait only
+  // in this worker, always re-verifying exact partition and VHDX ownership.
+  for attempt in 0..24{
+   let part=verified()?;
+   if let Some(l)=drive_letter(&part.text("DriveLetter")?)?{
+    let mut matches=Vec::new();
+    for p in self.s.query("SELECT * FROM MSFT_Partition")?{
+     if drive_letter(&p.text("DriveLetter")?)?==Some(l){matches.push(p)}
+    }
+    if !matches.is_empty(){
+     let p=one(matches,"drive letter ownership")?;let root=PathBuf::from(format!(r"{l}:\"));let sys=std::env::var("SystemRoot").map_err(err)?;let system_drive=sys.get(..3).ok_or("SystemRoot unavailable")?;
+     if p.num("DiskNumber")?!=self.num||p.num("PartitionNumber")?!=idx||p.boolean("IsBoot")?||p.boolean("IsSystem")?||!Self::kind(&p,k)?||hyper::same(&root,Path::new(system_drive)){return Err("Host drive safeguard: drive letter belongs to a different or system partition".into())}
+     // Independently ask the opened Windows volume for its device and partition
+     // numbers. A mismatched result must never be retried or ignored.
+     self.disk()?;
+     match volume_identity(l){Ok((disk,partition))=>{
+      if !same_volume(self.num,idx,disk,partition){return Err("Host drive safeguard: OS volume identity mismatch".into())}
+      self.disk()?;return Ok(root)
+     },Err(e)=>{if attempt==23{return Err(format!("Virtual volume not available for identity verification: {e}"))}}}
+    }
+   }
+   if attempt<23{thread::sleep(Duration::from_millis(250));}
+  }
+  Err("Drive letter unverified after waiting for the verified VHDX partition; no further writes performed".into())
  }
  fn installed_windows(&self)->R<PathBuf>{let mut matches=Vec::new();for p in self.parts()?{if Self::kind(&p,BASIC)?{let root=self.letter_for(p,BASIC)?;let hive=root.join("Windows").join("System32").join("config").join("SOFTWARE");if hive.is_file(){hyper::safe_file(&hive)?;matches.push(hive)}}}if matches.len()!=1{return Err("Cannot identify a unique guest Windows SOFTWARE hive".into())}Ok(matches.remove(0))}
- fn format(&self,k:&str,fs:&str,label:&str)->R<()>{let letter=self.letter(k)?;let p=self.part(k)?;let v=one(p.related("MSFT_Volume")?,"associated volume")?;if !hyper::same(&PathBuf::from(format!("{}:\\",v.text("DriveLetter")?)),&letter){return Err("Volume mismatch".into())}self.disk()?;self.s.method(&v,"Format",vec![("FileSystem",Val::string(fs)?),("FileSystemLabel",Val::string(label)?),("Full",Val::bool(false)),("Force",Val::bool(false))])?;Ok(())}
+ fn format(&self,k:&str,fs:&str,label:&str)->R<()>{
+  let letter=self.letter(k)?;let p=self.part(k)?;let idx=p.num("PartitionNumber")?;
+  let v=one(p.related("MSFT_Volume")?,"associated volume")?;
+  let l=drive_letter(&v.text("DriveLetter")?)?.ok_or("Volume has no verified drive letter")?;
+  if !hyper::same(&PathBuf::from(format!(r"{l}:\")),&letter){return Err("Volume mismatch".into())}
+  self.disk()?;let (disk,partition)=volume_identity(l)?;
+  if !same_volume(self.num,idx,disk,partition){return Err("Host drive safeguard: pre-format device mismatch".into())}
+  self.s.method(&v,"Format",vec![("FileSystem",Val::string(fs)?),("FileSystemLabel",Val::string(label)?),("Full",Val::bool(false)),("Force",Val::bool(false))])?;Ok(())
+ }
  fn prepare(&self)->R<()>{let mut d=self.disk()?;if d.boolean("IsOffline")?{self.s.method(&d,"Online",vec![])?;d=self.disk()?;}if d.num("PartitionStyle")?!=0||!self.parts()?.is_empty(){return Err("Not an empty RAW VHDX; refusal to format".into())}self.s.method(&d,"Initialize",vec![("PartitionStyle",Val::int(2))])?;self.create(EFI,Some(300*1024*1024))?;let mut msr=false;for p in self.parts()?{msr|=Self::kind(&p,MSR)?;}if !msr{self.create(MSR,Some(16*1024*1024))?;}self.create(BASIC,None)?;self.format(EFI,"FAT32","WSM-EFI")?;self.format(BASIC,"NTFS","WSM-Windows")?;Ok(())}
 }
-fn valid_letter(x:&str)->bool{x.len()==1&&x.as_bytes()[0].is_ascii_alphabetic()}
+// CIM Char16 is commonly exposed through Automation as VT_UI2, i.e. a
+// decimal code (69), not a BSTR ("E"). Normalize both strictly, never guess.
+fn drive_letter(raw:&str)->R<Option<char>>{
+ let x=raw.trim();if x.is_empty()||x=="0"||x=="\0"{return Ok(None)}
+ let ch=if x.len()==1&&x.as_bytes()[0].is_ascii_alphabetic(){x.as_bytes()[0] as char}
+ else if x.bytes().all(|b|b.is_ascii_digit()){
+  let n=x.parse::<u32>().map_err(|_|"Invalid drive letter code")?;
+  char::from_u32(n).filter(|c|c.is_ascii_alphabetic()).ok_or("Invalid drive letter code")?
+ }else{return Err("Invalid storage drive letter value".into())};
+ Ok(Some(ch.to_ascii_uppercase()))
+}
+fn same_volume(disk:u64,part:u64,actual_disk:u32,actual_part:u32)->bool{
+ part>0&&part!=u32::MAX as u64&&disk==actual_disk as u64&&part==actual_part as u64
+}
+fn volume_identity(letter:char)->R<(u32,u32)>{
+ if !letter.is_ascii_uppercase(){return Err("Invalid volume letter".into())}
+ // Open the volume with zero desired access; this is a read-only identity
+ // query, including for unformatted partitions. No raw writes are performed.
+ let path=format!(r"\\.\{letter}:");let mut data=[0u32;3];let mut returned=0;
+ unsafe{
+  let h=CreateFileW(wide(Path::new(&path)).as_ptr(),0,7,ptr::null(),3,0,0);
+  if h==-1{return Err(err(std::io::Error::last_os_error()))}
+  let ok=DeviceIoControl(h,0x002d1080,ptr::null(),0,data.as_mut_ptr().cast(),12,&mut returned,ptr::null_mut());
+  let e=std::io::Error::last_os_error();CloseHandle(h);
+  if ok==0{return Err(err(e))}
+ }
+ if returned<12||data[0]!=7||data[2]==0||data[2]==u32::MAX{return Err("Volume device identity not confirmed".into())}
+ Ok((data[1],data[2]))
+}
+fn letter_self_test()->bool{
+ [("E",Some('E')),("e",Some('E')),("69",Some('E')),("101",Some('E')),("90",Some('Z')),("122",Some('Z')),("",None),("0",None),("\0",None)].iter().all(|(s,v)|drive_letter(s).ok()==Some(*v))
+ &&["1","64","91","123","E:","C:\\","65x","-1","65536","é"].iter().all(|s|drive_letter(s).is_err())
+ &&same_volume(7,3,7,3)&&!same_volume(7,3,0,3)&&!same_volume(7,3,7,2)&&!same_volume(7,0,7,0)&&!same_volume(7,u32::MAX as u64,7,u32::MAX)
+}
 fn values(text:&str)->Vec<(&str,&str)>{text.lines().filter_map(|l|{let (k,v)=l.split_once(':')?;Some((k.trim(),v.trim()))}).collect()}
 pub fn eligible(mode:&str,arch:&str,version:&str,edition:&str,install:&str)->bool{let build=version.split('.').nth(2).and_then(|s|s.parse::<u32>().ok()).unwrap_or(0);let e=edition.to_ascii_lowercase();arch.eq_ignore_ascii_case("x64")&&install.eq_ignore_ascii_case("Client")&&if mode=="win10"{build==17763&&matches!(e.as_str(),"enterprises"|"enterprisesn"|"enterpriseseval"|"enterprisesneval")}else{(if mode=="win11-21h2"{build==22000}else{build>=22621})&&["professional","enterprise","education","iotenterprise"].iter().any(|p|e.starts_with(p))}}
 fn image_info(mode:&str,index:u32,t:&str)->Option<(u64,String)>{let vals=values(t);let start=vals.iter().position(|(k,v)|*k=="Index"&&v.parse::<u32>().ok()==Some(index))?;let f=|key:&str|vals[start+1..].iter().take_while(|(k,_)|*k!="Index").find(|(k,_)|*k==key).map(|(_,v)|*v).unwrap_or("");if !eligible(mode,f("Architecture"),f("Version"),f("Edition"),f("Installation")){return None;}let bytes=f("Size").chars().filter(|c|c.is_ascii_digit()).collect::<String>().parse().ok()?;Some((bytes,format!("{} / {}",f("Name"),f("Version"))))}
@@ -81,7 +149,7 @@ if bytes==0||bytes.saturating_add(GB)>capacity{return Err("Guest disk capacity t
  drop(attachment);report("Registering Hyper-V VM…".into());let p=hv.create(mode,folder,None,capacity,budget,fixed,ram,cpu)?;hyper::budget(p.used()?,budget)?;Ok(p)
 }
 pub fn import(hv:&Hv,mode:&str,folder:PathBuf,source:PathBuf,budget:u64,ram:u64,cpu:u64)->R<Profile>{let m=hyper::safe_file(&source)?;if !source.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("vhdx")).unwrap_or(false){return Err("Use standalone VHDX".into())}for slot in hv.scope.query("SELECT * FROM Msvm_StorageAllocationSettingData")?{if slot.list("HostResource")?.iter().any(|p|hyper::same(Path::new(p),&source)){return Err("VHDX is already attached to another VM. Import an independent copy instead.".into())}}let cap=hv.capacity(&source)?;if cap==0{return Err("Invalid capacity".into())}hyper::free(&folder,4*GB)?;hyper::budget(hyper::size(&source)?,budget)?;let disk=folder.join("system.vhdx");hv.new_disk(&disk,0,Some(&source),false)?;if hv.capacity(&disk)?!=cap||hyper::safe_file(&source)?.last_write_time()!=m.last_write_time(){return Err("Imported base changed".into())}hv.create(mode,folder,Some(source),cap,budget,false,ram,cpu)}
-pub fn self_test()->bool{let sample="Version: 10.0.26100.1\nIndex : 1\nName : Windows LTSC\nArchitecture : x64\nVersion : 10.0.17763\nEdition : EnterpriseSEval\nInstallation : Client\nSize : 12,345 bytes\n";image_info("win10",1,sample).map(|v|v.0)==Some(12345)&&image_info("win11",1,sample).is_none()&&image_info("win10",2,sample).is_none()&&!eligible("win10","arm64","10.0.17763","EnterpriseS","Client")}
+pub fn self_test()->bool{if !letter_self_test(){return false}let sample="Version: 10.0.26100.1\nIndex : 1\nName : Windows LTSC\nArchitecture : x64\nVersion : 10.0.17763\nEdition : EnterpriseSEval\nInstallation : Client\nSize : 12,345 bytes\n";image_info("win10",1,sample).map(|v|v.0)==Some(12345)&&image_info("win11",1,sample).is_none()&&image_info("win10",2,sample).is_none()&&!eligible("win10","arm64","10.0.17763","EnterpriseS","Client")}
 
 pub fn guest_policies(hv:&Hv,p:&Profile,cam:bool,mic:bool,files:bool)->R<()>{
  let disk=hv.active_disk(p)?;let capacity=hv.capacity(&disk)?;if capacity!=p.capacity{return Err("Guest disk capacity mismatch".into())}

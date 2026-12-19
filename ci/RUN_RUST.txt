@@ -1,6 +1,9 @@
-Windows Sandbox Manager 3.1.5 Rust — standalone Win32 application
+Windows Sandbox Manager 3.1.6 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
-For Hyper-V operations run as administrator. Enable required Windows features.
+Hyper-V operations request explicit UAC elevation only when required. The normal
+Sandbox path does not require Hyper-V management WMI or elevate the launcher.
+VMMS diagnostics are read-only; no Windows feature, service or UAC settings are
+modified automatically. Full Hyper-V must be enabled and VMMS running.
 Original Sandbox uses the host Windows version. Hyper-V profiles use a separate
 store in LOCALAPPDATA\WindowsSandboxManagerRust\VMs. C# profiles are untouched.
 For Windows 11 enable virtual TPM in Hyper-V Manager if required.
@@ -48,3 +51,7 @@ Click Start watching in the C# guest window. Smart App Control can still block
 any executable; no bypass or policy change is attempted. Native Rust observer
 uses the same direct launch and watches the desktop by default in Sandbox.
 Windows audit remains available without any observer executable.
+
+VHDX deployment normalizes CIM Char16 drive letters, waits briefly for assignment,
+then checks WMI ownership and independently confirms OS device/partition numbers.
+A mismatch blocks writes; existing incomplete profile folders are never overwritten.
