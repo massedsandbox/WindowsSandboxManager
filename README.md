@@ -7,16 +7,16 @@
 A lightweight Windows launcher for the built-in Windows Sandbox and independent Hyper-V virtual machines.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white)
-![Rust 3.1](https://img.shields.io/badge/Rust-3.1-orange?style=flat-square&logo=rust&logoColor=white)
+![Rust 3.1.1](https://img.shields.io/badge/Rust-3.1.1-orange?style=flat-square&logo=rust&logoColor=white)
 ![C%23 2.18](https://img.shields.io/badge/C%23-2.18-512BD4?style=flat-square&logo=dotnet&logoColor=white)
 ![Build](https://github.com/massedsandbox/WindowsSandboxManager/actions/workflows/build.yml/badge.svg)
 
-[![Download Rust](https://img.shields.io/badge/Download-Rust%203.1%20%7C%20803%20KiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_Rust_v3.1.exe)
+[![Download Rust](https://img.shields.io/badge/Download-Rust%203.1.1%20%7C%20820%20KiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1.1/WindowsSandboxManager_Rust_v3.1.1.exe)
 [![Download CSharp](https://img.shields.io/badge/Download-C%23%202.18%20%7C%20448%20KiB-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)
 
 [Features](#features) • [Quick start](#quick-start) • [Malware-lab](#malware-lab) • [Build from source](#build-from-source) • [Русский](#русский)
 
-[View release notes and SHA-256 checksums](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
+[Rust 3.1.1 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1.1) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
 
 </div>
 
@@ -24,16 +24,16 @@ A lightweight Windows launcher for the built-in Windows Sandbox and independent 
 
 ## Choose your edition
 
-| | 🦀 Rust 3.1 | 💜 C# 2.18 |
+| | 🦀 Rust 3.1.1 | 💜 C# 2.18 |
 |:---|:---|:---|
-| Executable | 803 KiB | 448 KiB |
+| Executable | 820 KiB | 448 KiB |
 | Interface | Native Win32 | .NET WinForms |
 | Independent executable | ✅ | ✅ |
 | PowerShell dependency | None | None |
 | Additional Rust compiler or SDK to run | Not required | Not required |
 | Status | Recommended preview | Alternative edition |
 
-Rust 3.1 initialized its main window in **115 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
+Rust 3.1.1 initialized its main window in **144 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
 
 ## Features
 
@@ -48,7 +48,7 @@ The Hyper-V profiles require compatible, legitimately obtained Windows media. Th
 
 ### ⚙️ Configure before launching
 
-- Host RAM and logical CPU detection, with allocation validation for supported modes.
+- Host RAM and logical CPU detection. Rust allows positive RAM values up to physical host memory, warns about low allocations or limited free RAM, and leaves guest-specific limits to Windows.
 - Guest memory, virtual CPUs, disk capacity and monitored host disk budget.
 - Dynamic / fixed-size VHDX options and checkpoint-based session reset.
 - Network toggle and virtual switch selection for Hyper-V.
@@ -80,6 +80,8 @@ A defensive monitoring and isolation workspace for Windows guests.
 
 | Function | Description |
 |:---|:---|
+| VM status | Detect the Sandbox client and query the selected managed Hyper-V VM in the background. Client presence does not prove the guest is ready. |
+| Guest app launch | Stage one selected EXE in a fresh protected Sandbox session (read-only mapping) and run it in the guest; or select an EXE from the guest helper. |
 | Guest observation | Record supported file creation, modification, renaming, deletion and permission-change events. |
 | Log review | Import and filter saved guest TSV logs. |
 | Protected Hyper-V | Requires an eligible managed VM, disables network and device redirection, and separates session writes. |
@@ -134,7 +136,7 @@ The Rust build uses native Windows APIs, WMI COM, Virtdisk, WinHTTP and DISM. Th
 - Malware LAB с журналами событий, аварийным отключением и настраиваемыми порогами.
 - Анимации, темы, снег, Liquid Glass, переключение языков и полноэкранный режим.
 
-**[Скачать Rust 3.1](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_Rust_v3.1.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
+**[Скачать Rust 3.1.1](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1.1/WindowsSandboxManager_Rust_v3.1.1.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
 
 Rust — независимая быстрая версия, C# — альтернативная. Релиз предварительный; полное тестирование Hyper-V ещё впереди. Malware LAB не гарантирует абсолютную изоляцию. Dynamic Base Lab не заменяет загрузочный VHDX.
 
