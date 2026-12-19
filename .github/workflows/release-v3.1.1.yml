@@ -1,0 +1,29 @@
+name: Publish Rust 3.1.1 hotfix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.1.1.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50545572234 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.1.1.exe
+          echo 'b6632c114cc7c2d9e06e2c380a76aec2bd92b3a160e0b80feffb871719b61838  WindowsSandboxManager_Rust_v3.1.1.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.1.1 WindowsSandboxManager_Rust_v3.1.1.exe --target e9d0c142bda79fa7db0e13feaccd46cf6595e3fa --title "Windows Sandbox Manager — Rust 3.1.1" --prerelease --notes "RAM validation now accepts any positive value up to host physical memory, with a warning for low or scarce RAM. Malware LAB shows Sandbox client and managed Hyper-V states and can stage an EXE in a fresh read-only mapped folder and launch it inside the Sandbox guest. The Hyper-V guest helper supports selecting guest EXEs. Windows may impose its own limits. Real guest startup and app execution require on-device validation. C# 2.18 remains available in v3.1."
+          gh api "repos/$GH_REPO/releases/tags/v3.1.1" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
