@@ -1,3 +1,5 @@
 out/
 *.exe
 *.log
+
+!Rust/embedded/Observer_CSharp_v2.18.exe

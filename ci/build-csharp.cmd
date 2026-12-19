@@ -2,7 +2,6 @@
 setlocal
 cd /d "%~dp0.."
 if not exist "out\CSharp" mkdir "out\CSharp"
-if not exist "out\Rust\backend" mkdir "out\Rust\backend"
 set "CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" (
   echo .NET Framework C# compiler not found.

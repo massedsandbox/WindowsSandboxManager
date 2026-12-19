@@ -51,15 +51,12 @@ pub fn save(path:&Path,entries:&[Entry])->io::Result<()>{
     fs::OpenOptions::new().create_new(true).write(true).open(path)?.write_all(output.as_bytes())
 }
 pub fn escape(s:&str)->String{s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&apos;")}
-// Only immutable, dedicated staging is mapped. The script copies the observer
-// into the guest's local profile before starting it in the interactive session.
-pub fn bootstrap_script(launch_app:bool)->String{
-    format!("@echo off\r\nsetlocal\r\nif not exist \"%LOCALAPPDATA%\\WSM-LAB\" mkdir \"%LOCALAPPDATA%\\WSM-LAB\"\r\nif not exist \"%LOCALAPPDATA%\\WSM-LAB\\Observer.exe\" (\r\n  copy /y \"%~dp0Observer.exe\" \"%LOCALAPPDATA%\\WSM-LAB\\Observer.exe\" >nul\r\n  if errorlevel 1 (\r\n    echo WSM: observer copy failed.\r\n    pause\r\n    exit /b 1\r\n  )\r\n)\r\nstart \"\" \"%LOCALAPPDATA%\\WSM-LAB\\Observer.exe\" {}\r\n",if launch_app{"--guest-lab-app"}else{"--guest-lab"})
-}
-pub fn config(memory:u64,share:&Path,launch_app:bool)->String{
-    let script=if launch_app{"StartApp.cmd"}else{"StartObserver.cmd"};
+// C# and Rust observers use the same direct LogonCommand. No script, no
+// shell wrapper, no copied guest-local executable and no security exclusions.
+// Windows' own code-integrity policy controls whether the observer can run.
+pub fn config(memory:u64,share:&Path)->String{
     let share=escape(&share.to_string_lossy());
-    format!("<Configuration><MemoryInMB>{memory}</MemoryInMB><Networking>Disable</Networking><VGpu>Disable</VGpu><VideoInput>Disable</VideoInput><AudioInput>Disable</AudioInput><ClipboardRedirection>Disable</ClipboardRedirection><PrinterRedirection>Disable</PrinterRedirection><MappedFolders><MappedFolder><HostFolder>{share}</HostFolder><SandboxFolder>C:\\WSMObserver</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder></MappedFolders><LogonCommand><Command>C:\\Windows\\System32\\cmd.exe /d /c C:\\WSMObserver\\{script}</Command></LogonCommand></Configuration>")
+    format!("<Configuration><MemoryInMB>{memory}</MemoryInMB><Networking>Disable</Networking><VGpu>Disable</VGpu><VideoInput>Disable</VideoInput><AudioInput>Disable</AudioInput><ClipboardRedirection>Disable</ClipboardRedirection><PrinterRedirection>Disable</PrinterRedirection><MappedFolders><MappedFolder><HostFolder>{share}</HostFolder><SandboxFolder>C:\\WSMObserver</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder></MappedFolders><LogonCommand><Command>C:\\WSMObserver\\Observer.exe --guest-lab</Command></LogonCommand></Configuration>")
 }
 struct Handle(H);
 impl Drop for Handle{fn drop(&mut self){unsafe{if self.0!=0&&self.0!=-1{CloseHandle(self.0);}}}}
@@ -145,8 +142,8 @@ impl Observer{
 }
 impl Drop for Observer{fn drop(&mut self){self.stop();}}
 pub fn self_test()->bool{
-    let xml=config(2048,Path::new(r"C:\A&B"),false);
-    let cfg=xml.contains("A&amp;B")&&xml.contains("<ReadOnly>true</ReadOnly>")&&xml.contains("<Networking>Disable</Networking>")&&xml.contains("<ClipboardRedirection>Disable</ClipboardRedirection>")&&xml.contains("<VideoInput>Disable</VideoInput>")&&xml.contains("<AudioInput>Disable</AudioInput>")&&xml.contains("<VGpu>Disable</VGpu>")&&xml.contains("StartObserver.cmd")&&bootstrap_script(false).contains("--guest-lab\r\n")&&!bootstrap_script(false).contains("--guest-lab-app")&&bootstrap_script(true).contains("--guest-lab-app")&&xml.contains("<PrinterRedirection>Disable</PrinterRedirection>")&&clean("x\ty\n")=="x y ";
+    let xml=config(2048,Path::new(r"C:\A&B"));
+    let cfg=xml.contains("A&amp;B")&&xml.contains("<ReadOnly>true</ReadOnly>")&&xml.contains("<Networking>Disable</Networking>")&&xml.contains("<ClipboardRedirection>Disable</ClipboardRedirection>")&&xml.contains("<VideoInput>Disable</VideoInput>")&&xml.contains("<AudioInput>Disable</AudioInput>")&&xml.contains("<VGpu>Disable</VGpu>")&&xml.contains(r"C:\WSMObserver\Observer.exe --guest-lab")&&!xml.contains("cmd.exe")&&!xml.contains("StartObserver.cmd")&&xml.contains("<PrinterRedirection>Disable</PrinterRedirection>")&&clean("x\ty\n")=="x y ";
     let id=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let file=std::env::temp_dir().join(format!("WSM-rust-{}-{id}.tsv",std::process::id()));
     let row=Entry::new("RENAME",r"C:\Test\new.txt",r"C:\Test\old.txt");

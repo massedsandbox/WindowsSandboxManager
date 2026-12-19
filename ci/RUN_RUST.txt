@@ -1,4 +1,4 @@
-Windows Sandbox Manager 3.1.4 Rust — standalone Win32 application
+Windows Sandbox Manager 3.1.5 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 For Hyper-V operations run as administrator. Enable required Windows features.
 Original Sandbox uses the host Windows version. Hyper-V profiles use a separate
@@ -29,7 +29,7 @@ For protected Hyper-V this uses the disposable checkpoint only. Native Sandbox
 process detection is independent from Hyper-V and refreshes every 10 seconds.
 Guest logs remain guest-local; the rolling log retains up to 5000 entries.
 
-Default Sandbox LAB uses Windows' own guest-only file auditing (auditpol):
+Windows audit alternative uses Windows' own guest-only file auditing (auditpol):
 success write/delete/ACL access auditing and a 64 MiB rolling Security log.
 No Observer EXE, no mapped folders by default, no Smart App Control changes.
 Read-only optional EXE staging requires manual guest launch under existing policy.
@@ -40,3 +40,11 @@ Export up to 3000 matching events to plain XML with the in-app audit instruction
 Import XML or TSV only after a separately safe manual transfer; no live transfer.
 Events are best effort and can omit operations; deleted-object 4660 has no filename.
 Legacy Observer EXE remains optional; code-integrity policy may block unsigned code.
+
+Default Sandbox LAB embeds the original C# 2.18 release as a guest-only observer.
+Only Observer.exe is staged read-only. The Rust launcher runs no C# on the host,
+requires no backend directory, and verifies the exact payload SHA-256.
+Click Start watching in the C# guest window. Smart App Control can still block
+any executable; no bypass or policy change is attempted. Native Rust observer
+uses the same direct launch and watches the desktop by default in Sandbox.
+Windows audit remains available without any observer executable.
