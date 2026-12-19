@@ -1,20 +1,26 @@
-Windows Sandbox Manager
-Native Rust launcher v2.19 + C# backend v2.18 (hybrid).
-
-Extract the whole ZIP. Run WindowsSandboxManagerRust.exe.
-No compilers or PowerShell need to be installed on the user's PC.
-Keep backend/WindowsSandboxManager.exe for Hyper-V and ISO/VHDX features.
-
-Native Rust: original Sandbox, host RAM validation, Russian/Ukrainian/English,
-winter/snow, glass-style gradients, hover and tab animation, F11 fullscreen,
-Sandbox LAB with network/device redirection disabled and read-only observer
-mapping; file creation, deletion, modification, rename, ACL notifications, TSV logs.
-
-LAB logs stay inside the guest. Save them there before closing the Sandbox;
-this mode does not automatically export logs to the host. No guarantee of
-complete logs or malware detection; no automatic/emergency Hyper-V power-off
-in the Rust observer. Never run suspicious programs on the host.
-Hyper-V, image creation/download, disk budgets and protected Hyper-V LAB
-still launch the existing C# companion. Do not delete the backend folder.
-The original Sandbox follows the host OS. Windows Sandbox / Hyper-V
-must be enabled as appropriate. No ISO/VHDX included.
+Windows Sandbox Manager 3.0 Rust — independent preview
+Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
+For Hyper-V operations run as administrator. Enable required Windows features.
+Original Sandbox uses the host Windows version. Hyper-V profiles use a new
+separate store in LOCALAPPDATA\WindowsSandboxManagerRust\VMs. C# profiles are
+untouched; you may import a standalone, powered-off VHDX. Never import a disk
+in use by another VM. For Windows 11 enable virtual TPM in Hyper-V Manager.
+Rust Hyper-V uses Basic Session only: disable Allow enhanced session mode in
+Hyper-V host settings yourself. Camera, clipboard and microphone redirection
+are not offered in native Hyper-V. There is no absolute malware safety.
+Native operations: image deployment with DISM, import, Microsoft download,
+capacity and monitored host budget, network switch selection by exact name,
+checkpoint reset, compaction, emergency off, protected Hyper-V LAB.
+Image download links for old editions may no longer work. For media with
+multiple eligible editions, choose a single-edition ISO/WIM/ESD. New VM first
+boot requires OOBE. Use Setup complete after safely turning the VM off.
+Host budget is NOT a hard quota; monitoring works while launcher is open
+after start and is best effort. The guest auto-off observer is optional and
+can be bypassed by malware. Do not run suspicious programs on the host.
+Protected LAB requires a ready, standalone, dynamic own VHDX. Isolation checks
+may refuse to launch; do not bypass. Native Sandbox LAB logs are guest-local.
+Failed VM preparation leaves files/logs for manual inspection, never removes
+unverified VM files. Existing C# edition remains available separately.
+Dynamic Base Lab experiment, true Acrylic, native wallpaper/drive-label,
+guest redirection toggles, image edition picker and some settings are not
+yet ported. Full Hyper-V runtime tests are not performed in CI.

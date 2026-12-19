@@ -43,13 +43,13 @@ jobs:
           path: out/CSharp/
           if-no-files-found: error
           retention-days: 14
-      - name: Compile Rust and package companion
+      - name: Compile standalone Rust
         shell: cmd
         run: call ci\build-rust.cmd
-      - name: Check Rust and companion executables
+      - name: Check standalone Rust executable
         shell: pwsh
         run: |
-          $paths = @('out/Rust/WindowsSandboxManagerRust.exe', 'out/Rust/backend/WindowsSandboxManager.exe')
+          $paths = @('out/Rust/WindowsSandboxManagerRust.exe')
           foreach ($path in $paths) {
             if (!(Test-Path -LiteralPath $path)) { throw "Missing executable: $path" }
             $data = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path)
@@ -58,15 +58,15 @@ jobs:
             if ($pe -lt 64 -or $pe -gt ($data.Length-6) -or [BitConverter]::ToUInt32($data, $pe) -ne 17744 -or [BitConverter]::ToUInt16($data, $pe+4) -ne 34404) { throw "Not an x64 PE: $path" }
             Get-FileHash -LiteralPath $path -Algorithm SHA256
           }
-      - name: Verify native Rust configuration and TSV roundtrip
+      - name: Verify native Rust configuration, WMI and image parser
         shell: pwsh
         run: |
           $p = Start-Process -FilePath (Resolve-Path 'out/Rust/WindowsSandboxManagerRust.exe').Path -ArgumentList '--self-test' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Rust self-test failed: $($p.ExitCode)" }
-      - name: Upload Rust and companion executable
+          if ($p.ExitCode -ne 0) { if (Test-Path "$env:TEMP/wsm-rust-self-test.txt") { Get-Content "$env:TEMP/wsm-rust-self-test.txt" }; throw "Rust self-test failed: $($p.ExitCode)" }
+      - name: Upload standalone Rust executable
         uses: actions/upload-artifact@v7
         with:
-          name: WindowsSandboxManager-Rust-v2.19-with-CSharp-v2.18
+          name: WindowsSandboxManager-Rust-v3.0-Standalone
           path: out/Rust/
           if-no-files-found: error
           retention-days: 14

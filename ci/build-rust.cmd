@@ -1,13 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0.."
-if not exist "out\CSharp\WindowsSandboxManager.exe" (
-  echo C# companion not found. Run build-csharp.cmd first.
-  exit /b 1
-)
-if not exist "out\Rust\backend" mkdir "out\Rust\backend"
-copy /y "out\CSharp\WindowsSandboxManager.exe" "out\Rust\backend\WindowsSandboxManager.exe" > nul
-if errorlevel 1 exit /b 1
+if not exist "out\Rust" mkdir "out\Rust"
 rustc --version
 if errorlevel 1 exit /b 1
 rustup target add x86_64-pc-windows-msvc
