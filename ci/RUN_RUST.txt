@@ -18,9 +18,9 @@ Host budget is NOT a hard quota; monitoring works while launcher is open
 after start and is best effort. The guest auto-off observer is optional and
 can be bypassed by malware. Do not run suspicious programs on the host.
 Protected LAB requires a ready, standalone, dynamic own VHDX. Isolation checks
-may refuse to launch; do not bypass. Native Sandbox LAB logs are guest-local.
+may refuse to launch; do not bypass. Native Sandbox LAB logs are guest-local. Original Sandbox wallpaper and C: volume label can be set via a guest-only read-only staging folder. Pictures are copied as-is (metadata is not removed).
 Failed VM preparation leaves files/logs for manual inspection, never removes
 unverified VM files. Existing C# edition remains available separately.
-Dynamic Base Lab experiment, true Acrylic, native wallpaper/drive-label,
+Dynamic Base Lab experiment, true Acrylic, 
 guest redirection toggles, image edition picker and some settings are not
 yet ported. Full Hyper-V runtime tests are not performed in CI.

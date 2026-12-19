@@ -11,11 +11,12 @@ mod lab;
 #[cfg(windows)] mod hyper;
 #[cfg(windows)] mod media;
 #[cfg(windows)] mod download;
+#[cfg(windows)] mod appearance;
 #[cfg(windows)]
 mod win {
     use std::{fs, io, mem, os::windows::ffi::{OsStrExt,OsStringExt}, os::windows::fs::MetadataExt, ffi::OsString, path::{Path, PathBuf}, ptr, time::{Instant,SystemTime,UNIX_EPOCH},sync::atomic::Ordering};
     use crate::lab::{self, Entry, Observer};
-    use crate::{hyper::{self,Hv,Profile,GB},media,download,wmi};
+    use crate::{hyper::{self,Hv,Profile,GB},media,download,wmi,appearance};
     use std::sync::mpsc::{self,Receiver,Sender};
     use std::collections::HashMap;
 
@@ -37,7 +38,7 @@ mod win {
     const G_FOLDER:usize=222;const G_START:usize=223;const G_STOP:usize=224;const G_SAVE:usize=225;
     const LANG_RU:usize=226;const LANG_UK:usize=227;const LANG_EN:usize=228;const HOVER:usize=229;const WINTER:usize=230;const SNOW:usize=231;const FULL:usize=232;const MEM_REFRESH:usize=233;
     const HV_CPU:usize=260;const HV_CAP:usize=261;const HV_BUD:usize=262;const HV_SWITCH:usize=263;const HV_RESET:usize=264;const HV_FIXED:usize=265;const HV_IMPORT:usize=266;const HV_MEDIA:usize=267;const HV_GET:usize=268;const HV_READY:usize=269;const HV_STOP:usize=270;const HV_EMERGENCY:usize=271;const HV_COMPACT:usize=272;const HV_RESTORE:usize=273;const HV_MANAGER:usize=274;const HV_STATE:usize=275;const LAB_EMERGENCY:usize=276;const G_AUTO:usize=277;
-    const HV_RAM:usize=278;const HV_NET:usize=279;const HV_REFRESH:usize=280;
+    const WALL:usize=285;const WALL_CLEAR:usize=286;const VOL_LABEL:usize=287;const WALL_NAME:usize=288;const HV_RAM:usize=278;const HV_NET:usize=279;const HV_REFRESH:usize=280;
     const WM_CTLCOLORLISTBOX:u32=0x134;const LB_ADDSTRING:u32=0x180;const LB_RESETCONTENT:u32=0x184;const LB_SETHORIZONTALEXTENT:u32=0x194;
     const WS_VSCROLL:u32=0x00200000;const WS_HSCROLL:u32=0x00100000;
 
@@ -150,7 +151,7 @@ mod win {
         bg:H, side:H, edit:H, accent:H, font:H, title_font:H,
         glass:bool, quality:usize, icon:H, animated:bool, marker:f64, from:f64, to:f64, beginning:Instant,
         lang:usize,winter:bool,snow:bool,snow_phase:u32,hover_anim:bool,hover_id:usize,hover_out:usize,hover_clock:Instant,
-        guest:bool,entries:Vec<Entry>,log_limited:bool,worker:Option<Receiver<WorkerEvent>>,budget_watch:bool,auto_guest:bool,guest_tripped:bool,changes:HashMap<String,Instant>,acls:HashMap<String,Instant>,observer:Option<Observer>,full:bool,placement:Option<Placement>,style:isize,
+        wallpaper:Option<PathBuf>,guest:bool,entries:Vec<Entry>,log_limited:bool,worker:Option<Receiver<WorkerEvent>>,budget_watch:bool,auto_guest:bool,guest_tripped:bool,changes:HashMap<String,Instant>,acls:HashMap<String,Instant>,observer:Option<Observer>,full:bool,placement:Option<Placement>,style:isize,
     }
     // The pointer is accessed only on the single window/message-loop thread.
     static mut APP:*mut App=ptr::null_mut();
@@ -212,7 +213,8 @@ mod win {
         sandbox_available()?;let ram=ram_limit()?;
         let config=format!("<Configuration><MemoryInMB>{ram}</MemoryInMB><Networking>{}</Networking><VideoInput>{}</VideoInput><AudioInput>{}</AudioInput><ClipboardRedirection>{}</ClipboardRedirection><PrinterRedirection>Disable</PrinterRedirection></Configuration>",
             if checked(NET){"Default"}else{"Disable"},if checked(CAM){"Enable"}else{"Disable"},if checked(MIC){"Enable"}else{"Disable"},if checked(CLIP){"Enable"}else{"Disable"});
-        let dir=prefs_dir()?;fs::create_dir_all(&dir)?;let file=dir.join("RustOriginalSandbox.wsb");fs::write(&file,config)?;
+        let dir=prefs_dir()?;fs::create_dir_all(&dir)?;let label=input(VOL_LABEL);let label=label.trim();
+        let file=if (*APP).wallpaper.is_some()||!label.is_empty(){appearance::prepare(&dir,config,(*APP).wallpaper.as_deref(),label).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?}else{let file=dir.join("RustOriginalSandbox.wsb");fs::write(&file,config)?;file};
         launch(h,&file,"")
     }
     unsafe fn launch_lab(h:H)->io::Result<()>{
@@ -390,8 +392,11 @@ mod win {
         add("BUTTON","",MIC,NATIVE,3|WS_TABSTOP,286,369,250,35);
         add("BUTTON","",CLIP,NATIVE,3|WS_TABSTOP,555,369,250,35);
         SendMessageW(get(NET),BM_SETCHECK,1,0);
-        add("BUTTON","",GO_NATIVE,NATIVE,WS_TABSTOP|OWNER,286,447,460,53);
-        add("STATIC","",254,NATIVE,0,286,530,682,68);
+        add("BUTTON","",GO_NATIVE,NATIVE,WS_TABSTOP|OWNER,286,532,460,48);
+        add("STATIC","",254,NATIVE,0,286,586,682,50);
+        add("BUTTON","",WALL,NATIVE,WS_TABSTOP|OWNER,286,412,250,33);add("BUTTON","",WALL_CLEAR,NATIVE,WS_TABSTOP|OWNER,544,412,185,33);
+        add("STATIC","",WALL_NAME,NATIVE,0,738,413,230,33);
+        add("STATIC","",289,NATIVE,0,286,463,225,30);add("EDIT","",VOL_LABEL,NATIVE,WS_TABSTOP|WS_BORDER,518,460,450,35);
         add("STATIC","",281,HYPER,0,286,213,115,24);add("EDIT","4096",HV_RAM,HYPER,WS_TABSTOP|WS_BORDER|0x2000,405,211,100,29);
         add("STATIC","vCPU",282,HYPER,0,526,213,60,24);add("EDIT","2",HV_CPU,HYPER,WS_TABSTOP|WS_BORDER|0x2000,589,211,65,29);
         add("STATIC","",283,HYPER,0,671,213,190,24);add("EDIT","40",HV_CAP,HYPER,WS_TABSTOP|WS_BORDER|0x2000,871,211,97,29);
@@ -442,6 +447,7 @@ mod win {
             (GLASS,tr("Стиль Liquid Glass","Стиль Liquid Glass","Liquid Glass style")),(QUALITY,tr("Качество стекла","Якість скла","Glass quality")),
             (ANIM,tr("Анимации вкладок","Анімації вкладок","Tab animations")),(HOVER,tr("Плавное наведение","Плавне наведення","Hover animations")),
             (WINTER,tr("Зимняя тема","Зимова тема","Winter theme")),(SNOW,tr("Анимация снега","Анімація снігу","Falling snow")),
+            (WALL,tr("Выбрать обои…","Обрати шпалери…","Choose wallpaper…")),(WALL_CLEAR,tr("Стандартные","Стандартні","Default")),(289,tr("Метка диска C:","Мітка диска C:","C: volume label")),
             (254,tr("Версия гостя зависит от хоста; CPU и диск управляются самим Sandbox.","Версія гостя залежить від хоста; CPU та диск керуються Sandbox.","Guest OS matches the host; Sandbox controls CPU and disk.")),
             (281,tr("ОЗУ, МБ","ОЗП, МБ","RAM, MB")),(283,tr("Ёмкость, ГиБ","Ємність, ГіБ","Capacity, GiB")),(284,tr("Бюджет, ГиБ (0=нет)","Бюджет, ГіБ (0=ні)","Host budget, GiB (0=off)")),
             (HV_FIXED,tr("Фиксированный VHDX","Фіксований VHDX","Fixed VHDX")),(HV_NET,tr("Интернет","Інтернет","Network")),(HV_RESET,tr("Сброс изменений при следующем запуске","Скидання змін при наступному запуску","Reset session changes on next start")),
@@ -615,6 +621,8 @@ mod win {
                     update_view();
                 }else{
                     let result=match id{
+                        WALL=>{if let Some(p)=choose_file_filter(h,false,"Images\0*.jpg;*.jpeg;*.png;*.bmp\0\0"){text(WALL_NAME,&p.file_name().unwrap_or_default().to_string_lossy());(*APP).wallpaper=Some(p);}Ok(())},
+                        WALL_CLEAR=>{(*APP).wallpaper=None;text(WALL_NAME,"");Ok(())},
                         GO_NATIVE=>launch_native(h),LAB_NATIVE=>launch_lab(h),LAB_IMPORT=>import_log(h),
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
@@ -653,7 +661,7 @@ mod win {
         let lang=pref("language.txt").and_then(|s|s.parse().ok()).filter(|v:&usize|*v<=2).unwrap_or(0);
         let winter=pref("theme.txt").map(|s|s!="dark").unwrap_or(true);let snow=flag("snow-animation.txt",true);let hover_anim=flag("hover-animation.txt",true);
         let (bg,side,edit,accent)=palette(winter);
-        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab:101,selected_hv:102,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:110.0,from:110.0,to:110.0,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover_id:0,hover_out:0,hover_clock:Instant::now(),guest,entries:Vec::new(),log_limited:false,worker:None,budget_watch:false,auto_guest:false,guest_tripped:false,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
+        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab:101,selected_hv:102,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:110.0,from:110.0,to:110.0,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover_id:0,hover_out:0,hover_clock:Instant::now(),wallpaper:None,guest,entries:Vec::new(),log_limited:false,worker:None,budget_watch:false,auto_guest:false,guest_tripped:false,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
         initialise();ShowWindow(h,1);UpdateWindow(h);
         let mut msg:Msg=mem::zeroed();
         while GetMessageW(&mut msg,0,0,0)>0{if msg.message==0x100&&(msg.wparam==0x7a||(msg.wparam==0x1b&&(*APP).full)){toggle_full(h);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}
@@ -662,6 +670,6 @@ mod win {
     }
 }
 #[cfg(windows)]
-fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--self-test"){let result=if !lab::self_test()||!media::self_test()||!download::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test()};
+fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !lab::self_test()||!media::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test()};
     if let Err(e)=&result{let _=std::fs::write(std::env::temp_dir().join("wsm-rust-self-test.txt"),e);}
     std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"));}}

@@ -1,7 +1,7 @@
 // Virtual disk attachment is scoped to an RAII handle. Only an exact newly
 // created, verified file-backed RAW disk may be initialized/formatted.
 use crate::{hyper::{self,Hv,Profile,GB,err},wmi::{Scope,Obj,Val,R,one}};
-use std::{path::{Path,PathBuf},ptr,fs,thread,time::Duration,os::windows::ffi::OsStrExt};
+use std::{path::{Path,PathBuf},ptr,fs,thread,time::Duration,os::windows::{ffi::OsStrExt,fs::MetadataExt}};
 #[repr(C)] struct Guid{a:u32,b:u16,c:u16,d:[u8;8]}
 #[repr(C)] struct Storage{device:u32,vendor:Guid}
 #[repr(C)] struct AttachParams{version:u32,reserved:u32}
@@ -67,5 +67,5 @@ pub fn deploy(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:u
  if !efi.join("EFI/Microsoft/Boot/BCD").is_file()||!efi.join("EFI/Boot/bootx64.efi").is_file(){return Err("UEFI boot files not confirmed".into())}}
  drop(attachment);report("Registering Hyper-V VM…".into());let p=hv.create(mode,folder,None,capacity,budget,fixed,ram,cpu)?;hyper::budget(p.used()?,budget)?;Ok(p)
 }
-pub fn import(hv:&Hv,mode:&str,folder:PathBuf,source:PathBuf,budget:u64,ram:u64,cpu:u64)->R<Profile>{let m=hyper::safe_file(&source)?;if !source.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("vhdx")).unwrap_or(false){return Err("Use standalone VHDX".into())}let cap=hv.capacity(&source)?;if cap==0{return Err("Invalid capacity".into())}hyper::free(&folder,4*GB)?;hyper::budget(hyper::size(&source)?,budget)?;let disk=folder.join("system.vhdx");hv.new_disk(&disk,0,Some(&source),false)?;if hv.capacity(&disk)?!=cap||hyper::safe_file(&source)?.last_write_time()!=m.last_write_time(){return Err("Imported base changed".into())}hv.create(mode,folder,Some(source),cap,budget,false,ram,cpu)}
+pub fn import(hv:&Hv,mode:&str,folder:PathBuf,source:PathBuf,budget:u64,ram:u64,cpu:u64)->R<Profile>{let m=hyper::safe_file(&source)?;if !source.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("vhdx")).unwrap_or(false){return Err("Use standalone VHDX".into())}for slot in hv.scope.query("SELECT * FROM Msvm_StorageAllocationSettingData")?{if slot.list("HostResource")?.iter().any(|p|hyper::same(Path::new(p),&source)){return Err("VHDX is already attached to another VM. Import an independent copy instead.".into())}}let cap=hv.capacity(&source)?;if cap==0{return Err("Invalid capacity".into())}hyper::free(&folder,4*GB)?;hyper::budget(hyper::size(&source)?,budget)?;let disk=folder.join("system.vhdx");hv.new_disk(&disk,0,Some(&source),false)?;if hv.capacity(&disk)?!=cap||hyper::safe_file(&source)?.last_write_time()!=m.last_write_time(){return Err("Imported base changed".into())}hv.create(mode,folder,Some(source),cap,budget,false,ram,cpu)}
 pub fn self_test()->bool{let sample="Version: 10.0.26100.1\nIndex : 1\nName : Windows LTSC\nArchitecture : x64\nVersion : 10.0.17763\nEdition : EnterpriseSEval\nInstallation : Client\nSize : 12,345 bytes\n";image_info("win10",1,sample).map(|v|v.0)==Some(12345)&&image_info("win11",1,sample).is_none()&&image_info("win10",2,sample).is_none()&&!eligible("win10","arm64","10.0.17763","EnterpriseS","Client")}
