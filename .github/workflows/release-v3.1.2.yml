@@ -1,0 +1,29 @@
+name: Publish Rust 3.1.2 hotfix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.1.2.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50547025581 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.1.2.exe
+          echo '04533b479901139c74e8906f17d3a7afcd17bb25c6ade61effc1d66d6800f255  WindowsSandboxManager_Rust_v3.1.2.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.1.2 WindowsSandboxManager_Rust_v3.1.2.exe --target ade6252ee1de852b7d57bcb4914050466638e0bb --title "Windows Sandbox Manager — Rust 3.1.2" --prerelease --notes "Sandbox detection now includes modern client process names and checks independently of Hyper-V every 10 seconds. The guest LAB observer opens at sign-in and starts best-effort filesystem monitoring; its bounded live log retains recent events. Protected Hyper-V installs the observer only into the verified disposable checkpoint layer. Guest logs remain local to the guest. Runtime tests on an actual Sandbox or Hyper-V host are still pending. C# 2.18 remains available in v3.1."
+          gh api "repos/$GH_REPO/releases/tags/v3.1.2" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
