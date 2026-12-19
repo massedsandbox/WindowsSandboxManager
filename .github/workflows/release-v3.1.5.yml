@@ -1,0 +1,29 @@
+name: Publish Rust 3.1.5 hotfix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.1.5.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50554724824 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.1.5.exe
+          echo 'b1a532fc8019213094d51a067d74fdec583e64ebe51645d4d4e1cc4565326f95  WindowsSandboxManager_Rust_v3.1.5.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.1.5 WindowsSandboxManager_Rust_v3.1.5.exe --target 57450908e27480012df93de9dca8b55013e649b3 --title "Windows Sandbox Manager — Rust 3.1.5" --prerelease --notes "The standalone Rust launcher now offers the unchanged C# 2.18 observer as its default Sandbox LAB compatibility mode. The pinned guest-only observer is embedded in the EXE; no backend or runtime download. Its SHA-256 is checked before staging into a dedicated read-only folder. Direct guest launch opens the observer; click Start watching. Optional native Rust observer and Windows audit remain available. Networking, vGPU, camera, microphone, printer and clipboard are disabled in this LAB. No writable host mapping, live host log feed or changes to Windows application-control policy. Batched UI log updates. Windows CI compilation, integrity/configuration and interface tests passed (73 ms cold UI measurement); actual Sandbox guest launch still requires testing. C# 2.18 remains available in v3.1."
+          gh api "repos/$GH_REPO/releases/tags/v3.1.5" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
