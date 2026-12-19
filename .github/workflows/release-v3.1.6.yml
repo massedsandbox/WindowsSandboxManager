@@ -1,0 +1,29 @@
+name: Publish Rust 3.1.6 hotfix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.1.6.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50555696703 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.1.6.exe
+          echo '1e3b751c01448586746a0c06eb4fee025d4f2fa264e13eab99ed117b906664a7  WindowsSandboxManager_Rust_v3.1.6.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.1.6 WindowsSandboxManager_Rust_v3.1.6.exe --target 53f5afc2543ed38ee989b894a26edda25987017a --title "Windows Sandbox Manager — Rust 3.1.6" --prerelease --notes "Fixes storage WMI Char16 drive-letter handling (numeric and character variants), bounded worker-side wait for assignment, and independent read-only OS volume device/partition verification before formatting or deployment. Existing VHDX ownership and host disk safeguards remain mandatory; mismatches stop further writes. Hyper-V operations request explicit UAC elevation and diagnose VMMS service/provider availability with a bounded singleton lookup retry. No automatic feature, service, UAC, or security policy changes. Existing profile directories are preserved, and unavailable Hyper-V or existing profiles are detected before large downloads. Original Sandbox and the guest-only C# 2.18 observer remain independent of Hyper-V WMI. Windows CI compilation, parser/identity and configuration tests and UI smoke test passed (123 ms cold UI measurement); actual VHDX preparation and VMMS status on the user's host still need validation. C# 2.18 remains available separately."
+          gh api "repos/$GH_REPO/releases/tags/v3.1.6" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
