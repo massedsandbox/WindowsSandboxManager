@@ -1,0 +1,29 @@
+name: Publish Rust 3.1.3 hotfix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.1.3.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50548223930 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.1.3.exe
+          echo '36ce4a392f194b6fb0e5c190546dc8563ffcd9edb07646274658fe7bb96d3570  WindowsSandboxManager_Rust_v3.1.3.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.1.3 WindowsSandboxManager_Rust_v3.1.3.exe --target 45426e829726c2764dc38cb6b50e940c213c67c9 --title "Windows Sandbox Manager — Rust 3.1.3" --prerelease --notes "Fix Sandbox LAB startup using a guest-local observer copy, correct WSB configuration, and fix TSV round-trip of session and application events. Add Open guest logs for one running Sandbox when the installed Microsoft CLI supports it. Only dedicated read-only staging is mapped; no writable host folder, live host log feed or security policy changes. Save logs inside the guest and import a safely transferred TSV manually. Windows CI compilation, filesystem notification and UI tests passed; actual Sandbox/Hyper-V runtime still needs testing. C# 2.18 remains available in v3.1."
+          gh api "repos/$GH_REPO/releases/tags/v3.1.3" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
