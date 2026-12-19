@@ -58,10 +58,15 @@ jobs:
             if ($pe -lt 64 -or $pe -gt ($data.Length-6) -or [BitConverter]::ToUInt32($data, $pe) -ne 17744 -or [BitConverter]::ToUInt16($data, $pe+4) -ne 34404) { throw "Not an x64 PE: $path" }
             Get-FileHash -LiteralPath $path -Algorithm SHA256
           }
+      - name: Verify native Rust configuration and TSV roundtrip
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path 'out/Rust/WindowsSandboxManagerRust.exe').Path -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Rust self-test failed: $($p.ExitCode)" }
       - name: Upload Rust and companion executable
         uses: actions/upload-artifact@v7
         with:
-          name: WindowsSandboxManager-Rust-v2.15-with-CSharp-v2.18
+          name: WindowsSandboxManager-Rust-v2.19-with-CSharp-v2.18
           path: out/Rust/
           if-no-files-found: error
           retention-days: 14
