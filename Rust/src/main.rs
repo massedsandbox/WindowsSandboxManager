@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.1.1 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.1.2 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -176,7 +176,7 @@ mod win {
         bg:H, side:H, edit:H, accent:H, font:H, title_font:H,
         glass:bool, quality:usize, icon:H, animated:bool, marker:f64, from:f64, to:f64, beginning:Instant,
         lang:usize,winter:bool,snow:bool,snow_phase:u32,hover_anim:bool,hover_id:usize,hover_out:usize,hover_clock:Instant,
-        wallpaper:Option<PathBuf>,guest:bool,lab_status_rx:Option<Receiver<(Option<bool>,u8)>>,entries:Vec<Entry>,log_limited:bool,worker:Option<Receiver<WorkerEvent>>,monitor:Option<Receiver<WorkerEvent>>,cancel:Option<Arc<AtomicBool>>,cancel_enabled:bool,budget_watch:bool,auto_guest:bool,guest_tripped:bool,file_limit:usize,acl_limit:usize,changes:HashMap<String,Instant>,acls:HashMap<String,Instant>,observer:Option<Observer>,full:bool,placement:Option<Placement>,style:isize,
+        wallpaper:Option<PathBuf>,guest:bool,lab_status_rx:Option<Receiver<(usize,u8)>>,lab_native:Option<bool>,lab_hv:u8,entries:Vec<Entry>,log_limited:bool,worker:Option<Receiver<WorkerEvent>>,monitor:Option<Receiver<WorkerEvent>>,cancel:Option<Arc<AtomicBool>>,cancel_enabled:bool,budget_watch:bool,auto_guest:bool,guest_tripped:bool,file_limit:usize,acl_limit:usize,changes:HashMap<String,Instant>,acls:HashMap<String,Instant>,observer:Option<Observer>,full:bool,placement:Option<Placement>,style:isize,
     }
     // The pointer is accessed only on the single window/message-loop thread.
     static mut APP:*mut App=ptr::null_mut();
@@ -238,27 +238,37 @@ mod win {
         if !valid_ram(ram,total){return Err(io::Error::new(io::ErrorKind::InvalidInput,format!("{}: 1..{total} MiB",tr("ОЗУ хоста","ОЗП хоста","Host RAM"))));}
         Ok(if ram_warning(h,ram,free,2048){Some(ram)}else{None})
     }
-    pub fn resource_self_test()->bool{valid_ram(512,7965)&&valid_ram(2048,7965)&&valid_ram(7965,7965)&&!valid_ram(7966,7965)&&!valid_ram(0,7965)}
+    pub fn resource_self_test()->bool{valid_ram(512,7965)&&valid_ram(2048,7965)&&valid_ram(7965,7965)&&!valid_ram(7966,7965)&&!valid_ram(0,7965)&&sandbox_process("WindowsSandboxRemoteSession.exe")&&sandbox_process("vmmemWindowsSandbox")&&!sandbox_process("WindowsSandboxServer.exe")&&!sandbox_process("vmwp.exe")}
+    fn sandbox_process(name:&str)->bool{
+        ["WindowsSandbox.exe","WindowsSandboxClient.exe","WindowsSandboxRemoteSession.exe","vmmemWindowsSandbox","vmmemWindowsSandbox.exe"].iter().any(|n|name.eq_ignore_ascii_case(n))
+    }
     fn sandbox_running()->Option<bool>{unsafe{
         let snap=CreateToolhelp32Snapshot(2,0);if snap==-1||snap==0{return None}
         let mut p:ProcEntry=mem::zeroed();p.size=mem::size_of::<ProcEntry>()as u32;
         let mut ok=Process32FirstW(snap,&mut p);if ok==0{CloseHandle(snap);return None}
         let mut found=false;
         while ok!=0{let n=p.exe.iter().position(|x|*x==0).unwrap_or(p.exe.len());let name=String::from_utf16_lossy(&p.exe[..n]);
-            if name.eq_ignore_ascii_case("WindowsSandbox.exe")||name.eq_ignore_ascii_case("WindowsSandboxClient.exe"){found=true;break;}ok=Process32NextW(snap,&mut p);}
+            if sandbox_process(&name){found=true;break;}ok=Process32NextW(snap,&mut p);}
         CloseHandle(snap);Some(found)
     }}
-    unsafe fn lab_status_poll(){
+    unsafe fn render_lab_vm_status(){
+        let n=match (*APP).lab_native{Some(true)=>tr("обнаружен","виявлено","detected"),Some(false)=>tr("не обнаружен","не виявлено","not detected"),None=>tr("неизвестно","невідомо","unknown")};
+        let v=match (*APP).lab_hv{1=>tr("выключена","вимкнена","off"),2=>tr("активна / пауза","активна / пауза","active / paused"),3=>tr("нет профиля","немає профілю","no profile"),_=>tr("проверка / нет доступа","перевірка / немає доступу","checking / unavailable")};
+        text(LAB_VM_STATUS,&format!("Sandbox: {n}  •  Hyper-V: {v}"));
+    }
+    unsafe fn lab_status_result(){
         if (*APP).guest||(*APP).tab!=105{return}
         if let Some(rx)=(*APP).lab_status_rx.as_ref(){match rx.try_recv(){
-            Ok((native,hv))=>{(*APP).lab_status_rx=None;
-                let n=match native{Some(true)=>tr("клиент открыт","клієнт відкритий","client open"),Some(false)=>tr("не обнаружен","не виявлено","not detected"),None=>tr("неизвестно","невідомо","unknown")};
-                let v=match hv{1=>tr("выключена","вимкнена","off"),2=>tr("активна / пауза","активна / пауза","active / paused"),3=>tr("нет профиля","немає профілю","no profile"),_=>tr("нет доступа / неизвестно","немає доступу / невідомо","unavailable / unknown")};
-                text(LAB_VM_STATUS,&format!("Sandbox: {n}  •  Hyper-V: {v}"));},
-            Err(mpsc::TryRecvError::Disconnected)=>{(*APP).lab_status_rx=None;},_=>return}}
-        let mode=mode((*APP).selected_hv);
+            Ok((target,hv))=>{(*APP).lab_status_rx=None;KillTimer((*APP).hwnd,8);if target==(*APP).selected_hv{(*APP).lab_hv=hv;render_lab_vm_status();}},
+            Err(mpsc::TryRecvError::Disconnected)=>{(*APP).lab_status_rx=None;KillTimer((*APP).hwnd,8);},_=>{}}}
+    }
+    unsafe fn lab_status_poll(){
+        if (*APP).guest||(*APP).tab!=105{return}
+        (*APP).lab_native=sandbox_running();lab_status_result();render_lab_vm_status();
+        if (*APP).lab_status_rx.is_some(){SetTimer((*APP).hwnd,8,250,0);return}
+        SetTimer((*APP).hwnd,8,250,0);let target=(*APP).selected_hv;let mode=mode(target);
         let (tx,rx)=mpsc::channel();(*APP).lab_status_rx=Some(rx);
-        std::thread::spawn(move||{let native=sandbox_running();let hv=match Profile::load(mode){Ok(p)=>(||->Result<u8,String>{let _com=wmi::Apartment::init()?;let hv=Hv::new()?;Ok(if hv.off(&p)?{1}else{2})})().unwrap_or(0),Err(_)=>3};let _=tx.send((native,hv));});
+        std::thread::spawn(move||{let hv=match Profile::load(mode){Ok(p)=>(||->Result<u8,String>{let _com=wmi::Apartment::init()?;let hv=Hv::new()?;Ok(if hv.off(&p)?{1}else{2})})().unwrap_or(0),Err(_)=>3};let _=tx.send((target,hv));});
     }
     fn sandbox_available()->io::Result<()>{
         let root=std::env::var_os("SystemRoot").ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"SystemRoot"))?;
@@ -293,11 +303,28 @@ mod win {
             fs::copy(&src,share.join("Selected.exe"))?;
         }
         let file=dir.join("RustLab.wsb");fs::write(&file,lab::config(ram,&share))?;
-        launch(h,&file,"")
+        launch(h,&file,"")?;lab_status_poll();Ok(())
     }
     fn exe_path(path:&Path)->bool{path.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("exe")).unwrap_or(false)}
     fn native_lab_guest()->bool{std::env::var("USERNAME").map(|s|s.eq_ignore_ascii_case("WDAGUtilityAccount")).unwrap_or(false)&&std::env::current_exe().map(|p|hyper::same(&p,Path::new(r"C:\WSMObserver\Observer.exe"))).unwrap_or(false)}
     fn guest_vm()->bool{if native_lab_guest(){return true} (||->Result<bool,String>{let _com=wmi::Apartment::init()?;let scope=wmi::Scope::connect(r"root\cimv2")?;let machine=scope.one("Win32_ComputerSystem")?;Ok(machine.text("Manufacturer")?.eq_ignore_ascii_case("Microsoft Corporation")&&machine.text("Model")?.eq_ignore_ascii_case("Virtual Machine"))})().unwrap_or(false)}
+    fn managed_lab_guest()->bool{
+        let root=match std::env::var_os("SystemDrive"){Some(v)=>PathBuf::from(v.to_string_lossy().to_string()+"\\"),None=>return false};
+        let expected=root.join("WSM-LAB").join("Observer.exe");
+        std::env::current_exe().map(|p|hyper::same(&p,&expected)).unwrap_or(false)&&guest_vm()
+    }
+    unsafe fn guest_auto_observe(h:H,hyper_auto:bool)->io::Result<()>{
+        if !(*APP).guest||(!native_lab_guest()&&!(hyper_auto&&managed_lab_guest())){return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Automatic observation requires the verified LAB guest"))}
+        if (*APP).observer.is_some(){return Ok(())}
+        let drive=std::env::var("SystemDrive").unwrap_or_else(|_|"C:".into());let folder=PathBuf::from(format!("{drive}\\"));
+        let (observer,watched)=match Observer::start(&folder){Ok(o)=>(o,folder),Err(e)=>{
+            let profile=PathBuf::from(std::env::var_os("USERPROFILE").ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"USERPROFILE"))?);
+            log_add(Entry::new("WARNING",&format!("System drive observer unavailable: {e}; watching user profile"),""));
+            (Observer::start(&profile)?,profile)
+        }};
+        text(G_FOLDER,&watched.to_string_lossy());(*APP).observer=Some(observer);(*APP).auto_guest=false;
+        log_add(Entry::new("SESSION_STARTED",&watched.to_string_lossy(),""));SetTimer(h,2,200,0);log_status(true);Ok(())
+    }
     unsafe fn guest_launch_app(h:H,staged:bool)->io::Result<()>{
         if !(*APP).guest||!guest_vm()||(staged&&!native_lab_guest()){return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Application launching is restricted to a confirmed guest context"))}
         let source=if staged{PathBuf::from(r"C:\WSMObserver\Selected.exe")}else{match choose_file_filter(h,false,"Executable (*.exe)\0*.exe\0\0"){Some(p)=>p,None=>return Ok(())}};
@@ -324,7 +351,15 @@ mod win {
         if ok==0{return None;}let n=filename.iter().position(|&c|c==0).unwrap_or(filename.len());Some(PathBuf::from(OsString::from_wide(&filename[..n])))
     }
     unsafe fn log_add(row:Entry){
-        if (*APP).entries.len()>=lab::MAX_ROWS{(*APP).log_limited=true;return;}
+        if (*APP).entries.len()>=lab::MAX_ROWS{
+            (*APP).log_limited=true;
+            if !(*APP).guest{return}
+            // Keep a rolling window instead of making the live log freeze.
+            let n=500.min((&(*APP).entries).len());let filter=input(LAB_FILTER).to_lowercase();
+            let visible=(&(*APP).entries)[..n].iter().filter(|r|matches_filter(r,&filter)).count();
+            (&mut (*APP).entries).drain(..n);let list=get(LAB_LIST);
+            SendMessageW(list,0x000b,0,0);for _ in 0..visible{SendMessageW(list,0x182,0,0);}SendMessageW(list,0x000b,1,0);InvalidateRect(list,ptr::null(),1);
+        }
         if matches_filter(&row,&input(LAB_FILTER).to_lowercase()){let display=wide(&row.display());SendMessageW(get(LAB_LIST),LB_ADDSTRING,0,display.as_ptr() as L);}
         (*APP).entries.push(row);
     }
@@ -335,7 +370,7 @@ mod win {
         Ok(())
     }
     unsafe fn log_status(running:bool){
-        let count=(*APP).entries.len();let filter=input(LAB_FILTER).to_lowercase();let visible=if filter.is_empty(){count}else{(&(*APP).entries).iter().filter(|r|matches_filter(r,&filter)).count()};text(LAB_STATUS,&format!("{}: {} / {} • {}",tr("Записей","Записів","Records"),visible,count,if (*APP).log_limited{tr("Лимит: события пропущены","Ліміт: події пропущено","Limit: events omitted")}else if running{tr("Наблюдение","Спостереження","Watching")}else{tr("Остановлено","Зупинено","Stopped")}));
+        let count=(*APP).entries.len();let filter=input(LAB_FILTER).to_lowercase();let visible=if filter.is_empty(){count}else{(&(*APP).entries).iter().filter(|r|matches_filter(r,&filter)).count()};text(LAB_STATUS,&format!("{}: {} / {} • {}",tr("Записей","Записів","Records"),visible,count,if (*APP).log_limited{tr("Лимит: события пропущены","Ліміт: події пропущено","Limit: events omitted")}else if running{tr("Наблюдение","Спостереження","Watching")}else if !(*APP).guest{tr("Логи внутри гостя / импорт","Журнали у гості / імпорт","Guest-local logs / import")}else{tr("Остановлено","Зупинено","Stopped")}));
         if (*APP).guest{EnableWindow(get(G_START),(!running) as i32);EnableWindow(get(G_STOP),running as i32);EnableWindow(get(G_FOLDER),(!running) as i32);EnableWindow(get(G_AUTO),(!running) as i32);EnableWindow(get(G_FILE_LIMIT),(!running) as i32);EnableWindow(get(G_ACL_LIMIT),(!running) as i32);}
     }
     unsafe fn drain_observer(){
@@ -521,7 +556,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.1.1 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.1.2 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -641,12 +676,12 @@ mod win {
     }
     unsafe fn update_view(){
         let tab=(*APP).tab;let group=if (*APP).guest{GUEST}else if tab==101{NATIVE}else if tab==105{LAB}else if tab==106{SETTINGS}else if tab==107{TOOLS}else{HYPER};ensure_group(group);
-        if group==LAB{SetTimer((*APP).hwnd,7,2000,0);lab_status_poll();}else{KillTimer((*APP).hwnd,7);}
+        if group==LAB{SetTimer((*APP).hwnd,7,10000,0);SetTimer((*APP).hwnd,8,250,0);lab_status_poll();}else{KillTimer((*APP).hwnd,7);KillTimer((*APP).hwnd,8);}
         refresh_labels();text(TITLE,if group==GUEST{"Malware LAB • Guest observer"}else{name(tab)});
         text(INFO,match group{
             NATIVE=>tr("Настройте память и устройства перед запуском оригинального Sandbox.","Налаштуйте пам’ять і пристрої перед запуском Sandbox.","Configure RAM and device redirection before launching the original Sandbox."),
             SETTINGS=>tr("Язык, стекло и анимации сохраняются. Настоящего размытия нет.","Мова, скло та анімації зберігаються. Справжнього розмиття немає.","Language, glass and animation preferences are saved. No desktop blur."),
-            LAB=>tr("Sandbox LAB и защищённый Hyper-V. Настройте выбранную VM слева. Журнал гостя не является гарантией безопасности.","Sandbox LAB і захищений Hyper-V. Спершу налаштуйте вибрану VM.","Sandbox LAB and protected Hyper-V. Configure the selected VM first. Guest logs do not guarantee safety."),
+            LAB=>tr("Окно логов открывается внутри гостя после входа. Статус VM — каждые 10 секунд.","Вікно журналу відкривається у гості після входу. Стан VM — кожні 10 секунд.","Guest logs open at sign-in. VM status refreshes every 10 seconds."),
             GUEST=>tr("Выберите папку в госте. Журнал не определяет вирусы. Автоотключение гостя — опционально, возможны пропуски.","Виберіть папку в гості. Журнал не визначає віруси та не вимикає VM. Можливі пропуски.","Choose a guest folder. Notifications do not detect malware. Optional guest-only shutdown is best effort."),
             TOOLS=>tr("Загрузка проверенных образов, Dynamic Base Lab, очистка базы. Цель — последняя выбранная Windows 10/11.","Завантаження перевірених образів, Dynamic Base Lab, очищення бази. Ціль — остання вибрана Windows 10/11.","Verified image downloads, Dynamic Base Lab, base cleanup. Target is the last selected Windows 10/11."),
             _=>tr("Hyper-V: запуск от администратора. Политики устройств применяются в госте. Бюджет — порог, не квота.","Hyper-V: запуск від адміністратора. Політики пристроїв у гості. Бюджет — поріг, не квота.","Hyper-V: administrator required. Device policies are guest-side. Budget is monitored, not a hard quota."),
@@ -659,7 +694,7 @@ mod win {
     }
     unsafe fn select(h:H,id:usize){
         if id==(*APP).tab{return;}
-        (*APP).tab=id;if (101..=104).contains(&id){(*APP).last_system=id;}if (102..=104).contains(&id){let prev=(*APP).selected_hv;(*APP).selected_hv=id;if prev!=id{text(HV_CAP,if id==102{"40"}else{"64"});text(HV_STATE,"");}}
+        (*APP).tab=id;if (101..=104).contains(&id){(*APP).last_system=id;}if (102..=104).contains(&id){let prev=(*APP).selected_hv;(*APP).selected_hv=id;if prev!=id{(*APP).lab_hv=0;text(HV_CAP,if id==102{"40"}else{"64"});text(HV_STATE,"");}}
         (*APP).from=(*APP).marker;(*APP).to=108.0+((id-TAB_FIRST) as f64)*60.0;(*APP).beginning=Instant::now();
         if (*APP).animated{SetTimer(h,1,16,0);}else{(*APP).marker=(*APP).to;KillTimer(h,1);}
         update_view();
@@ -804,8 +839,8 @@ mod win {
                         GO_NATIVE=>launch_native(h),LAB_NATIVE=>launch_lab(h,None),LAB_RUN_APP=>{if let Some(p)=choose_file_filter(h,false,"Executable (*.exe)\0*.exe\0\0"){launch_lab(h,Some(p))}else{Ok(())}},G_APP=>guest_launch_app(h,false),LAB_IMPORT=>import_log(h),
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.1.1\n{}\nProfiles: {}",input(HOST),hyper::root().map(|p|p.display().to_string()).unwrap_or_default());copy_clip(h,&diag)},
-                        LAB_COMMAND=>copy_clip(h,"WindowsSandboxManager_Rust_v3.1.1.exe --guest-lab"),
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.1.2\n{}\nProfiles: {}",input(HOST),hyper::root().map(|p|p.display().to_string()).unwrap_or_default());copy_clip(h,&diag)},
+                        LAB_COMMAND=>copy_clip(h,"WindowsSandboxManager_Rust_v3.1.2.exe --guest-lab"),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
                         G_START=>guest_start(h),G_STOP=>{guest_stop(h);Ok(())},G_SAVE=>{drain_observer();if let Some(path)=choose_file(h,true){lab::save(&path,&(*APP).entries)}else{Ok(())}},_=>Ok(())
@@ -819,16 +854,16 @@ mod win {
                     2=>drain_observer(),
                     3=>{let a=get((*APP).hover_id);let b=get((*APP).hover_out);if a!=0{InvalidateRect(a,ptr::null(),0);}if b!=0{InvalidateRect(b,ptr::null(),0);}if (*APP).hover_clock.elapsed().as_millis()>=210{KillTimer(h,3);(*APP).hover_out=0;}}
                     4=>{(*APP).snow_phase=(*APP).snow_phase.wrapping_add(1);let mut r:Rect=mem::zeroed();GetClientRect(h,&mut r);let s=r.bottom as f64/650.0;let area=Rect{left:0,top:(526.0*s)as i32,right:(r.right as f64*0.266)as i32,bottom:(602.0*s)as i32};InvalidateRect(h,&area,0);}
-                    5=>worker_poll(h),6=>budget_poll(h),7=>lab_status_poll(),
+                    5=>worker_poll(h),6=>budget_poll(h),7=>lab_status_poll(),8=>lab_status_result(),
                     _=>{}
                 }0
             }
             WM_CLOSE=>{if (*APP).worker.is_some(){message(h,"Wait for the current VM operation to finish.");return 0;}if (*APP).budget_watch&&MessageBoxW(h,wide("Closing the launcher stops host budget monitoring. Close anyway?").as_ptr(),wide("Windows Sandbox Manager").as_ptr(),0x124)!=6{return 0;}if !(*APP).guest{if (*APP).remember_system{let _=store_pref("rust-system.txt",&(*APP).last_system.to_string());}if (*APP).remember_window{let mut wp:Placement=mem::zeroed();wp.length=mem::size_of::<Placement>()as u32;if GetWindowPlacement(h,&mut wp)!=0{if (*APP).full{if let Some(saved)=(*APP).placement.as_ref(){wp.normal=saved.normal;wp.show=saved.show;}}let _=store_pref("rust-window.txt",&format!("{}:{}:{}",wp.normal.right-wp.normal.left,wp.normal.bottom-wp.normal.top,if wp.show==3{1}else{0}));}}}DestroyWindow(h);0}
-            WM_DESTROY=>{for i in 1..=7{KillTimer(h,i);}PostQuitMessage(0);0}
+            WM_DESTROY=>{for i in 1..=8{KillTimer(h,i);}PostQuitMessage(0);0}
             _=>DefWindowProcW(h,m,w,l)
         }
     }
-    pub unsafe fn run(guest:bool,smoke:bool){
+    pub unsafe fn run(guest:bool,smoke:bool,hyper_auto:bool){
         let start=Instant::now();
         let instance=GetModuleHandleW(ptr::null());
         let class=wide("WSMRustNativeWindow");
@@ -840,7 +875,7 @@ mod win {
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide("Windows Sandbox Manager 3.1.1 • Rust").as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide("Windows Sandbox Manager 3.1.2 • Rust").as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -849,15 +884,18 @@ mod win {
         let lang=pref("language.txt").and_then(|s|s.parse().ok()).filter(|v:&usize|*v<=2).unwrap_or(0);
         let winter=pref("theme.txt").map(|s|s!="dark").unwrap_or(true);let snow=flag("snow-animation.txt",true);let hover_anim=flag("hover-animation.txt",true);
         let (bg,side,edit,accent)=palette(winter);
-        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab,selected_hv:hv,last_system:tab,built:0,remember_window,remember_system,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:position,from:position,to:position,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover_id:0,hover_out:0,hover_clock:Instant::now(),wallpaper:None,guest,lab_status_rx:None,entries:Vec::new(),log_limited:false,worker:None,monitor:None,cancel:None,cancel_enabled:false,budget_watch:false,auto_guest:false,guest_tripped:false,file_limit:100,acl_limit:20,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
+        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab,selected_hv:hv,last_system:tab,built:0,remember_window,remember_system,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:position,from:position,to:position,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover_id:0,hover_out:0,hover_clock:Instant::now(),wallpaper:None,guest,lab_status_rx:None,lab_native:None,lab_hv:0,entries:Vec::new(),log_limited:false,worker:None,monitor:None,cancel:None,cancel_enabled:false,budget_watch:false,auto_guest:false,guest_tripped:false,file_limit:100,acl_limit:20,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
         initialise();chrome(h);ShowWindow(h,window.2);UpdateWindow(h);
         if smoke{let n=(&(*APP).controls).len();let elapsed=start.elapsed().as_millis();let cold=(*APP).built==NATIVE&&n<=32;
             for id in 101..=107{select(h,id);}let warm=(&(*APP).controls).len();
             for id in 101..=107{select(h,id);}let ok=cold&&(&(*APP).controls).len()==warm;
             let _=fs::write(std::env::temp_dir().join("wsm-rust-ui-test.txt"),format!("Cold UI: {n} controls, {elapsed} ms; all tabs: {warm} controls; no duplicate controls: {ok}"));
             DestroyWindow(h);std::process::exit(if ok{0}else{1});}
-        if guest&&native_lab_guest()&&Path::new(r"C:\WSMObserver\Selected.exe").is_file(){
-            if let Err(e)=guest_launch_app(h,true){message(h,&format!("Guest launch failed: {e}"));}
+        if guest&&(native_lab_guest()||hyper_auto){
+            if let Err(e)=guest_auto_observe(h,hyper_auto){log_add(Entry::new("WARNING",&format!("Automatic observer failed: {e}"),""));log_status(false);message(h,&format!("Automatic observer failed: {e}"));}
+            else if native_lab_guest()&&Path::new(r"C:\WSMObserver\Selected.exe").is_file(){
+                if let Err(e)=guest_launch_app(h,true){message(h,&format!("Guest launch failed: {e}"));}
+            }
         }
         if !guest&&hyper::root().map(|p|p.is_dir()).unwrap_or(false){(*APP).budget_watch=true;SetTimer(h,6,4000,0);}
         let mut msg:Msg=mem::zeroed();
@@ -869,4 +907,4 @@ mod win {
 #[cfg(windows)]
 fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!lab::self_test()||!media::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
     if let Err(e)=&result{let _=std::fs::write(std::env::temp_dir().join("wsm-rust-self-test.txt"),e);}
-    std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"),args.iter().any(|a|a=="--ui-smoke-test"));}}
+    std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"||a=="--guest-lab-auto"),args.iter().any(|a|a=="--ui-smoke-test"),args.iter().any(|a|a=="--guest-lab-auto"));}}

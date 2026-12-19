@@ -1,4 +1,4 @@
-Windows Sandbox Manager 3.1 Rust — standalone Win32 application
+Windows Sandbox Manager 3.1.2 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 For Hyper-V operations run as administrator. Enable required Windows features.
 Original Sandbox uses the host Windows version. Hyper-V profiles use a separate
@@ -23,3 +23,8 @@ Original Sandbox wallpaper is copied as-is; guest-only read-only staging.
 Liquid Glass uses native Win32 appearance and supported DWM settings, not real
 optical refraction. Language coverage includes English operational diagnostics.
 Full Hyper-V runtime and physical host performance are not verified by CI.
+
+LAB: guest log observer opens at sign-in and starts best-effort observation.
+For protected Hyper-V this uses the disposable checkpoint only. Native Sandbox
+process detection is independent from Hyper-V and refreshes every 10 seconds.
+Guest logs remain guest-local; the rolling log retains up to 5000 entries.

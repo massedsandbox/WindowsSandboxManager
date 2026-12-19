@@ -130,6 +130,7 @@ impl Hv{
    for cls in Self::NET_CLASSES{self.remove(self.resources(&vm,cls)?)?;}
    for cls in Self::INTEGRATION{let r=one(self.resources(&vm,cls)?,cls)?;r.set("EnabledState",Val::int(3))?;self.modify(&[&r])?;}
    p.lab=true;p.save()?;self.checkpoint(p)?;self.verify_lab(p)?;
+   p.maintenance=true;p.save()?;crate::media::guest_lab_observer(self,p)?;p.maintenance=false;p.save()?;self.verify_lab(p)?;
   }else{
    self.network(p,net,switch)?;if p.ready&&reset&&!p.fixed{self.checkpoint(p)?;}
    // Persist maintenance marker before mounting the guest SOFTWARE hive.

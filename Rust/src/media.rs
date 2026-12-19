@@ -25,10 +25,11 @@ impl Attached{
   let r=AttachVirtualDisk(h,ptr::null(),if iso{1}else if readonly{3}else{2},0,&AttachParams{version:1,reserved:0},ptr::null());if r!=0{CloseHandle(h);check(r,"AttachVirtualDisk")?;}
  }Ok(Self{h})}
  fn device(&self)->R<String>{let mut p=[0u16;1024];let mut bytes=2048;unsafe{check(GetVirtualDiskPhysicalPath(self.h,&mut bytes,p.as_mut_ptr()),"Physical path")?;}Ok(String::from_utf16_lossy(&p[..p.iter().position(|x|*x==0).unwrap_or(1024)]))}
+ pub fn detach(mut self)->R<()>{unsafe{check(DetachVirtualDisk(self.h,0,0),"DetachVirtualDisk")?;CloseHandle(self.h);self.h=0;}Ok(())}
  pub fn number(&self)->R<u64>{let p=self.device()?.to_ascii_lowercase();p.strip_prefix(r"\\.\physicaldrive").ok_or("Physical disk path not confirmed")?.parse().map_err(err)}
  pub fn iso_root(&self)->R<PathBuf>{let p=self.device()?.to_ascii_lowercase();let n=p.strip_prefix(r"\\.\cdrom").ok_or("CDROM path not confirmed")?.parse::<u32>().map_err(err)?;let target=format!(r"\Device\CdRom{n}");for _ in 0..30{for l in b'A'..=b'Z'{let letter=format!("{}:",l as char);let root=PathBuf::from(format!("{letter}\\"));let mut b=[0u16;4096];unsafe{if GetDriveTypeW(wide(&root).as_ptr())==5&&QueryDosDeviceW(wide(Path::new(&letter)).as_ptr(),b.as_mut_ptr(),4096)>0{let s=String::from_utf16_lossy(&b[..b.iter().position(|x|*x==0).unwrap_or(4096)]);if s.eq_ignore_ascii_case(&target){return Ok(root)}}}}thread::sleep(Duration::from_millis(300));}Err("Attached ISO drive letter not found".into())}
 }
-impl Drop for Attached{fn drop(&mut self){unsafe{DetachVirtualDisk(self.h,0,0);CloseHandle(self.h);}}}
+impl Drop for Attached{fn drop(&mut self){unsafe{if self.h!=0{DetachVirtualDisk(self.h,0,0);CloseHandle(self.h);}}}}
 const EFI:&str="c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 const MSR:&str="e3c9e316-0b5c-4db8-817d-f92df00215ae";
 const BASIC:&str="ebd0a0a2-b9e5-4433-87c0-68b6b72699c7";
@@ -96,6 +97,26 @@ pub fn guest_policies(hv:&Hv,p:&Profile,cam:bool,mic:bool,files:bool)->R<()>{
  let unloaded=hyper::run("reg.exe",&["unload".into(),key.clone()],&log);
  if let Err(e)=unloaded{return Err(format!("Guest hive not unloaded: {key}; {e}. Do not start VM."))}result?;
  drop(g);drop(a);Ok(())
+}
+// Install the observer ONLY in the verified disposable checkpoint layer.
+pub fn guest_lab_observer(hv:&Hv,p:&Profile)->R<()>{
+ hv.verify_lab(p)?;let disk=hv.active_disk(p)?;if hyper::same(&disk,&p.disk())||disk.extension().and_then(|s|s.to_str())!=Some("avhdx"){return Err("LAB observer requires a writable checkpoint disk".into())}
+ let capacity=hv.capacity(&disk)?;if capacity!=p.capacity{return Err("Guest disk capacity mismatch".into())}
+ let a=Attached::open(&disk,false,false)?;let g=Guest::new(&a,capacity)?;let hive=g.installed_windows()?;
+ let drive=hive.ancestors().nth(4).ok_or("Guest root unavailable")?;if drive.to_string_lossy().len()!=3{return Err("Guest root not verified".into())}
+ g.disk()?;hyper::safe_dir(drive)?;
+ let folder=drive.join("WSM-LAB");fs::create_dir(&folder).map_err(err)?;hyper::safe_dir(&folder)?;
+ let exe=folder.join("Observer.exe");let src=std::env::current_exe().map_err(err)?;hyper::safe_file(&src)?;
+ {let mut input=fs::File::open(&src).map_err(err)?;let mut out=fs::OpenOptions::new().write(true).create_new(true).open(&exe).map_err(err)?;std::io::copy(&mut input,&mut out).map_err(err)?;}
+ g.disk()?;hyper::safe_file(&hive)?;
+ let key=format!("HKLM\\WSM_LAB_Rust_{}",hyper::unique());let log=p.folder.join("guest-lab-observer.txt");
+ hyper::run("reg.exe",&["load".into(),key.clone(),hive.to_string_lossy().into_owned()],&log)?;
+ let sub=format!("{key}\\Microsoft\\Windows\\CurrentVersion\\Run");
+ let command=r#""%SystemDrive%\WSM-LAB\Observer.exe" --guest-lab-auto"#;
+ let result=hyper::run("reg.exe",&["add".into(),sub,"/v".into(),format!("WSM_LAB_{}",p.tag),"/t".into(),"REG_EXPAND_SZ".into(),"/d".into(),command.into(),"/f".into()],&log);
+ let unloaded=hyper::run("reg.exe",&["unload".into(),key.clone()],&log);
+ if let Err(e)=unloaded{return Err(format!("Guest SOFTWARE hive not unloaded: {key}; {e}. Do not start VM."))}
+ result?;drop(g);a.detach()?;hv.verify_lab(p)?;Ok(())
 }
 pub fn clean_components(hv:&Hv,p:&Profile,path:&Path)->R<()>{
  if !hyper::same(path,&hv.active_disk(p)?){return Err("Guest disk changed before servicing".into())}
