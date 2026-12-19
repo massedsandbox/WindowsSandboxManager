@@ -26,7 +26,7 @@ impl Attached{
  }Ok(Self{h})}
  fn device(&self)->R<String>{let mut p=[0u16;1024];let mut bytes=2048;unsafe{check(GetVirtualDiskPhysicalPath(self.h,&mut bytes,p.as_mut_ptr()),"Physical path")?;}Ok(String::from_utf16_lossy(&p[..p.iter().position(|x|*x==0).unwrap_or(1024)]))}
  pub fn number(&self)->R<u64>{let p=self.device()?.to_ascii_lowercase();p.strip_prefix(r"\\.\physicaldrive").ok_or("Physical disk path not confirmed")?.parse().map_err(err)}
- fn iso_root(&self)->R<PathBuf>{let p=self.device()?.to_ascii_lowercase();let n=p.strip_prefix(r"\\.\cdrom").ok_or("CDROM path not confirmed")?.parse::<u32>().map_err(err)?;let target=format!(r"\Device\CdRom{n}");for _ in 0..30{for l in b'A'..=b'Z'{let letter=format!("{}:",l as char);let root=PathBuf::from(format!("{letter}\\"));let mut b=[0u16;4096];unsafe{if GetDriveTypeW(wide(&root).as_ptr())==5&&QueryDosDeviceW(wide(Path::new(&letter)).as_ptr(),b.as_mut_ptr(),4096)>0{let s=String::from_utf16_lossy(&b[..b.iter().position(|x|*x==0).unwrap_or(4096)]);if s.eq_ignore_ascii_case(&target){return Ok(root)}}}}thread::sleep(Duration::from_millis(300));}Err("Attached ISO drive letter not found".into())}
+ pub fn iso_root(&self)->R<PathBuf>{let p=self.device()?.to_ascii_lowercase();let n=p.strip_prefix(r"\\.\cdrom").ok_or("CDROM path not confirmed")?.parse::<u32>().map_err(err)?;let target=format!(r"\Device\CdRom{n}");for _ in 0..30{for l in b'A'..=b'Z'{let letter=format!("{}:",l as char);let root=PathBuf::from(format!("{letter}\\"));let mut b=[0u16;4096];unsafe{if GetDriveTypeW(wide(&root).as_ptr())==5&&QueryDosDeviceW(wide(Path::new(&letter)).as_ptr(),b.as_mut_ptr(),4096)>0{let s=String::from_utf16_lossy(&b[..b.iter().position(|x|*x==0).unwrap_or(4096)]);if s.eq_ignore_ascii_case(&target){return Ok(root)}}}}thread::sleep(Duration::from_millis(300));}Err("Attached ISO drive letter not found".into())}
 }
 impl Drop for Attached{fn drop(&mut self){unsafe{DetachVirtualDisk(self.h,0,0);CloseHandle(self.h);}}}
 const EFI:&str="c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
@@ -40,9 +40,14 @@ impl<'a> Guest<'a>{
  fn kind(p:&Obj,k:&str)->R<bool>{Ok(p.text("GptType")?.trim_matches(['{','}']).eq_ignore_ascii_case(k))}
  fn part(&self,k:&str)->R<Obj>{for _ in 0..20{let mut a=Vec::new();for p in self.parts()?{if Self::kind(&p,k)?{a.push(p)}}if !a.is_empty(){let p=one(a,"unique GPT partition")?;if p.num("DiskNumber")?!=self.num||p.boolean("IsBoot")?||p.boolean("IsSystem")?{return Err("Unsafe partition".into())}return Ok(p)}thread::sleep(Duration::from_millis(250));}Err("Partition not found".into())}
  fn create(&self,k:&str,size:Option<u64>)->R<()>{let d=self.disk()?;let mut args=vec![("GptType",Val::string(&format!("{{{k}}}"))?),("IsHidden",Val::bool(false))];if let Some(n)=size{args.push(("Size",Val::u64(n)?));}else{args.push(("UseMaximumSize",Val::bool(true)));}self.s.method(&d,"CreatePartition",args)?;Ok(())}
- fn letter(&self,k:&str)->R<PathBuf>{let mut part=self.part(k)?;let idx=part.num("PartitionNumber")?;let mut l=part.text("DriveLetter")?;if !valid_letter(&l){self.s.method(&part,"AddAccessPath",vec![("AssignDriveLetter",Val::bool(true))])?;part=self.part(k)?;l=part.text("DriveLetter")?;}if !valid_letter(&l)||part.num("PartitionNumber")?!=idx{return Err("Drive letter unverified".into())}
-  let mut matches=Vec::new();for p in self.s.query("SELECT * FROM MSFT_Partition")?{if p.text("DriveLetter")?.eq_ignore_ascii_case(&l){matches.push(p)}}let p=one(matches,"drive letter ownership")?;let root=PathBuf::from(format!("{l}:\\"));if p.num("DiskNumber")?!=self.num||p.num("PartitionNumber")?!=idx||hyper::same(&root,Path::new(&std::env::var("SystemRoot").map_err(err)?[..3])){return Err("Host drive safeguard".into())}self.disk()?;Ok(root)
+ fn letter(&self,k:&str)->R<PathBuf>{let part=self.part(k)?;self.letter_for(part,k)}
+ fn letter_for(&self,part:Obj,k:&str)->R<PathBuf>{
+  let idx=part.num("PartitionNumber")?;let verified=||->R<Obj>{let mut matches=Vec::new();for p in self.parts()?{if p.num("PartitionNumber")?==idx&&Self::kind(&p,k)?{matches.push(p)}}let p=one(matches,"exact GPT partition")?;if p.num("DiskNumber")?!=self.num||p.boolean("IsBoot")?||p.boolean("IsSystem")?{return Err("Unsafe partition".into())}Ok(p)};
+  let mut part=verified()?;let mut l=part.text("DriveLetter")?;if !valid_letter(&l){self.s.method(&part,"AddAccessPath",vec![("AssignDriveLetter",Val::bool(true))])?;part=verified()?;l=part.text("DriveLetter")?;}if !valid_letter(&l){return Err("Drive letter unverified".into())}
+  let mut matches=Vec::new();for p in self.s.query("SELECT * FROM MSFT_Partition")?{if p.text("DriveLetter")?.eq_ignore_ascii_case(&l){matches.push(p)}}let p=one(matches,"drive letter ownership")?;let root=PathBuf::from(format!("{l}:\"));let sys=std::env::var("SystemRoot").map_err(err)?;let system_drive=sys.get(..3).ok_or("SystemRoot unavailable")?;
+  if p.num("DiskNumber")?!=self.num||p.num("PartitionNumber")?!=idx||hyper::same(&root,Path::new(system_drive)){return Err("Host drive safeguard".into())}self.disk()?;Ok(root)
  }
+ fn installed_windows(&self)->R<PathBuf>{let mut matches=Vec::new();for p in self.parts()?{if Self::kind(&p,BASIC)?{let root=self.letter_for(p,BASIC)?;let hive=root.join("Windows").join("System32").join("config").join("SOFTWARE");if hive.is_file(){hyper::safe_file(&hive)?;matches.push(hive)}}}if matches.len()!=1{return Err("Cannot identify a unique guest Windows SOFTWARE hive".into())}Ok(matches.remove(0))}
  fn format(&self,k:&str,fs:&str,label:&str)->R<()>{let letter=self.letter(k)?;let p=self.part(k)?;let v=one(p.related("MSFT_Volume")?,"associated volume")?;if !hyper::same(&PathBuf::from(format!("{}:\\",v.text("DriveLetter")?)),&letter){return Err("Volume mismatch".into())}self.disk()?;self.s.method(&v,"Format",vec![("FileSystem",Val::string(fs)?),("FileSystemLabel",Val::string(label)?),("Full",Val::bool(false)),("Force",Val::bool(false))])?;Ok(())}
  fn prepare(&self)->R<()>{let mut d=self.disk()?;if d.boolean("IsOffline")?{self.s.method(&d,"Online",vec![])?;d=self.disk()?;}if d.num("PartitionStyle")?!=0||!self.parts()?.is_empty(){return Err("Not an empty RAW VHDX; refusal to format".into())}self.s.method(&d,"Initialize",vec![("PartitionStyle",Val::int(2))])?;self.create(EFI,Some(300*1024*1024))?;let mut msr=false;for p in self.parts()?{msr|=Self::kind(&p,MSR)?;}if !msr{self.create(MSR,Some(16*1024*1024))?;}self.create(BASIC,None)?;self.format(EFI,"FAT32","WSM-EFI")?;self.format(BASIC,"NTFS","WSM-Windows")?;Ok(())}
 }
@@ -50,16 +55,23 @@ fn valid_letter(x:&str)->bool{x.len()==1&&x.as_bytes()[0].is_ascii_alphabetic()}
 fn values(text:&str)->Vec<(&str,&str)>{text.lines().filter_map(|l|{let (k,v)=l.split_once(':')?;Some((k.trim(),v.trim()))}).collect()}
 pub fn eligible(mode:&str,arch:&str,version:&str,edition:&str,install:&str)->bool{let build=version.split('.').nth(2).and_then(|s|s.parse::<u32>().ok()).unwrap_or(0);let e=edition.to_ascii_lowercase();arch.eq_ignore_ascii_case("x64")&&install.eq_ignore_ascii_case("Client")&&if mode=="win10"{build==17763&&matches!(e.as_str(),"enterprises"|"enterprisesn"|"enterpriseseval"|"enterprisesneval")}else{(if mode=="win11-21h2"{build==22000}else{build>=22621})&&["professional","enterprise","education","iotenterprise"].iter().any(|p|e.starts_with(p))}}
 fn image_info(mode:&str,index:u32,t:&str)->Option<(u64,String)>{let vals=values(t);let start=vals.iter().position(|(k,v)|*k=="Index"&&v.parse::<u32>().ok()==Some(index))?;let f=|key:&str|vals[start+1..].iter().take_while(|(k,_)|*k!="Index").find(|(k,_)|*k==key).map(|(_,v)|*v).unwrap_or("");if !eligible(mode,f("Architecture"),f("Version"),f("Edition"),f("Installation")){return None;}let bytes=f("Size").chars().filter(|c|c.is_ascii_digit()).collect::<String>().parse().ok()?;Some((bytes,format!("{} / {}",f("Name"),f("Version"))))}
-pub fn deploy(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:u64,fixed:bool,ram:u64,cpu:u64,report:&dyn Fn(String))->R<Profile>{
+#[derive(Clone,Debug)]
+pub struct Choice{pub index:u32,pub bytes:u64,pub name:String}
+pub fn choices(mode:&str,image:&Path,scratch:&Path,log:&Path)->R<Vec<Choice>>{
+ let img=format!("/ImageFile:{}",image.display());let sc=format!("/ScratchDir:{}",scratch.display());let lg=format!("/LogPath:{}",log.parent().ok_or("Log directory")?.join("dism.log").display());
+ let overview=hyper::run("dism.exe",&["/English".into(),"/Get-ImageInfo".into(),img.clone(),sc.clone(),lg.clone()],log)?;
+ let mut out=Vec::new();for (k,v) in values(&overview){if k!="Index"{continue}let i=v.parse::<u32>().map_err(err)?;if out.len()>=128{return Err("Too many eligible images".into())}let txt=hyper::run("dism.exe",&["/English".into(),"/Get-ImageInfo".into(),img.clone(),format!("/Index:{i}"),sc.clone(),lg.clone()],log)?;if let Some((bytes,name))=image_info(mode,i,&txt){out.push(Choice{index:i,bytes,name});}}
+ if out.is_empty(){return Err(format!("No matching x64 build/edition. See {}",log.display()))}Ok(out)
+}
+pub fn choose(mut candidates:Vec<Choice>,select:&dyn Fn(Vec<Choice>)->R<u32>)->R<Choice>{if candidates.len()==1{return Ok(candidates.remove(0))}let i=select(candidates.clone())?;candidates.into_iter().find(|c|c.index==i).ok_or("Selected image is not eligible".into())}
+pub fn deploy(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:u64,fixed:bool,ram:u64,cpu:u64,report:&dyn Fn(String),select:&dyn Fn(Vec<Choice>)->R<u32>)->R<Profile>{
  hyper::safe_file(source)?;let ext=source.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();if !matches!(ext.as_str(),"iso"|"wim"|"esd"){return Err("Select ISO/WIM/ESD".into())}
  let attachment=if ext=="iso"{Some(Attached::open(source,true,true)?)}else{None};
  let image=if let Some(a)=&attachment{let root=a.iso_root()?;let w=root.join("sources").join("install.wim");if w.is_file(){w}else{let e=root.join("sources").join("install.esd");if !e.is_file(){return Err("No install.wim/esd in ISO".into())}e}}else{source.to_path_buf()};
  let scratch=folder.join("scratch");fs::create_dir(&scratch).map_err(err)?;let log=folder.join("deployment.txt");let img=format!("/ImageFile:{}",image.display());let sc=format!("/ScratchDir:{}",scratch.display());let lg=format!("/LogPath:{}",folder.join("dism.log").display());
  report("Reading image metadata (DISM)…".into());
- let overview=hyper::run("dism.exe",&["/English".into(),"/Get-ImageInfo".into(),img.clone(),sc.clone(),lg.clone()],&log)?;
- let mut candidates=Vec::new();for (k,v) in values(&overview){if k!="Index"{continue}let i=v.parse::<u32>().map_err(err)?;let txt=hyper::run("dism.exe",&["/English".into(),"/Get-ImageInfo".into(),img.clone(),format!("/Index:{i}"),sc.clone(),lg.clone()],&log)?;if let Some((bytes,name))=image_info(mode,i,&txt){candidates.push((i,bytes,name));}}
- if candidates.len()!=1{return Err(format!("Expected one matching x64 image; found {}. Use media with exactly one matching edition. See {}",candidates.len(),log.display()))}
- let (index,bytes,name)=candidates.remove(0);if bytes==0||bytes.saturating_add(GB)>capacity{return Err("Guest disk capacity too small".into())}let required=bytes.saturating_add(4*GB).max(if mode=="win10"{20*GB}else{30*GB}).max(if fixed{capacity+4*GB}else{0});hyper::free(&folder,required)?;hyper::budget(if fixed{capacity+ram*1048576+2*GB}else{bytes},budget)?;
+ let Choice{index,bytes,name}=choose(choices(mode,&image,&scratch,&log)?,select)?;
+if bytes==0||bytes.saturating_add(GB)>capacity{return Err("Guest disk capacity too small".into())}let required=bytes.saturating_add(4*GB).max(if mode=="win10"{20*GB}else{30*GB}).max(if fixed{capacity+4*GB}else{0});hyper::free(&folder,required)?;hyper::budget(if fixed{capacity+ram*1048576+2*GB}else{bytes},budget)?;
  report(format!("Preparing {name} — verified new VHDX…"));let disk=folder.join("system.vhdx");hv.new_disk(&disk,capacity,None,fixed)?;if hv.capacity(&disk)?!=capacity{return Err("Created disk capacity mismatch".into())}
  {let a=Attached::open(&disk,false,false)?;let g=Guest::new(&a,capacity)?;g.prepare()?;let win=g.letter(BASIC)?;report("DISM applying Compact OS — please wait…".into());hyper::run("dism.exe",&["/English".into(),"/Apply-Image".into(),img,format!("/Index:{index}"),format!("/ApplyDir:{}",win.display()),"/Compact".into(),"/CheckIntegrity".into(),sc,lg],&log)?;
  let win2=g.letter(BASIC)?;let efi=g.letter(EFI)?;if !hyper::same(&win,&win2)||hyper::same(&win,&efi){return Err("Drive ownership changed".into())}let hive=win.join("Windows").join("System32").join("config").join("SYSTEM");hyper::safe_file(&hive)?;
@@ -69,3 +81,27 @@ pub fn deploy(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:u
 }
 pub fn import(hv:&Hv,mode:&str,folder:PathBuf,source:PathBuf,budget:u64,ram:u64,cpu:u64)->R<Profile>{let m=hyper::safe_file(&source)?;if !source.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("vhdx")).unwrap_or(false){return Err("Use standalone VHDX".into())}for slot in hv.scope.query("SELECT * FROM Msvm_StorageAllocationSettingData")?{if slot.list("HostResource")?.iter().any(|p|hyper::same(Path::new(p),&source)){return Err("VHDX is already attached to another VM. Import an independent copy instead.".into())}}let cap=hv.capacity(&source)?;if cap==0{return Err("Invalid capacity".into())}hyper::free(&folder,4*GB)?;hyper::budget(hyper::size(&source)?,budget)?;let disk=folder.join("system.vhdx");hv.new_disk(&disk,0,Some(&source),false)?;if hv.capacity(&disk)?!=cap||hyper::safe_file(&source)?.last_write_time()!=m.last_write_time(){return Err("Imported base changed".into())}hv.create(mode,folder,Some(source),cap,budget,false,ram,cpu)}
 pub fn self_test()->bool{let sample="Version: 10.0.26100.1\nIndex : 1\nName : Windows LTSC\nArchitecture : x64\nVersion : 10.0.17763\nEdition : EnterpriseSEval\nInstallation : Client\nSize : 12,345 bytes\n";image_info("win10",1,sample).map(|v|v.0)==Some(12345)&&image_info("win11",1,sample).is_none()&&image_info("win10",2,sample).is_none()&&!eligible("win10","arm64","10.0.17763","EnterpriseS","Client")}
+
+pub fn guest_policies(hv:&Hv,p:&Profile,cam:bool,mic:bool,files:bool)->R<()>{
+ let disk=hv.active_disk(p)?;let capacity=hv.capacity(&disk)?;if capacity!=p.capacity{return Err("Guest disk capacity mismatch".into())}
+ let a=Attached::open(&disk,false,false)?;let g=Guest::new(&a,capacity)?;let hive=g.installed_windows()?;g.disk()?;
+ // Same temporary-hive approach as C#; no normal host policy key is touched.
+ // Use a unique HKLM child and always attempt unload, even on a failed write.
+ let key=format!("HKLM\\WSM_Guest_Rust_{}",hyper::unique());let log=p.folder.join("guest-policy.txt");
+ hyper::run("reg.exe",&["load".into(),key.clone(),hive.to_string_lossy().into_owned()],&log)?;
+ let sub=format!("{key}\\Policies\\Microsoft\\Windows NT\\Terminal Services");
+ let result=(||->R<()>{for (name,value) in [("fDisableCameraRedir",!cam),("fDisableAudioCapture",!mic),("fDisableClip",!files),("fDisableCdm",!files),("fDisablePNPRedir",true),("fDisableCpm",true)]{
+  hyper::run("reg.exe",&["add".into(),sub.clone(),"/v".into(),name.into(),"/t".into(),"REG_DWORD".into(),"/d".into(),if value{"1".into()}else{"0".into()},"/f".into()],&log)?;
+ }Ok(())})();
+ let unloaded=hyper::run("reg.exe",&["unload".into(),key.clone()],&log);
+ if let Err(e)=unloaded{return Err(format!("Guest hive not unloaded: {key}; {e}. Do not start VM."))}result?;
+ drop(g);drop(a);Ok(())
+}
+pub fn clean_components(hv:&Hv,p:&Profile,path:&Path)->R<()>{
+ if !hyper::same(path,&hv.active_disk(p)?){return Err("Guest disk changed before servicing".into())}
+ let a=Attached::open(path,false,false)?;let g=Guest::new(&a,p.capacity)?;let hive=g.installed_windows()?;let drive=hive.ancestors().nth(4).ok_or("Guest root unavailable")?;
+ if drive.to_string_lossy().len()!=3{return Err("Guest root not verified".into())}g.disk()?;
+ let scratch=p.folder.join("optimize-scratch");fs::create_dir_all(&scratch).map_err(err)?;hyper::safe_dir(&scratch)?;
+ hyper::run("dism.exe",&["/English".into(),format!("/Image:{}",drive.display()),"/Cleanup-Image".into(),"/StartComponentCleanup".into(),format!("/ScratchDir:{}",scratch.display()),format!("/LogPath:{}",p.folder.join("optimize-dism.log").display())],&p.folder.join("compact.log"))?;
+ drop(g);drop(a);Ok(())
+}

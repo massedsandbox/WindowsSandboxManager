@@ -63,10 +63,17 @@ jobs:
         run: |
           $p = Start-Process -FilePath (Resolve-Path 'out/Rust/WindowsSandboxManagerRust.exe').Path -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { if (Test-Path "$env:TEMP/wsm-rust-self-test.txt") { Get-Content "$env:TEMP/wsm-rust-self-test.txt" }; throw "Rust self-test failed: $($p.ExitCode)" }
+      - name: Smoke test lazy Win32 tabs
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path 'out/Rust/WindowsSandboxManagerRust.exe').Path -ArgumentList '--ui-smoke-test' -PassThru
+          if (!$p.WaitForExit(20000)) { $p.Kill(); throw "UI test timed out" }
+          if (Test-Path "$env:TEMP/wsm-rust-ui-test.txt") { Get-Content "$env:TEMP/wsm-rust-ui-test.txt" }
+          if ($p.ExitCode -ne 0) { throw "UI test failed: $($p.ExitCode)" }
       - name: Upload standalone Rust executable
         uses: actions/upload-artifact@v7
         with:
-          name: WindowsSandboxManager-Rust-v3.0-Standalone
+          name: WindowsSandboxManager-Rust-v3.1-Standalone
           path: out/Rust/
           if-no-files-found: error
           retention-days: 14

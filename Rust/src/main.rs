@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 2.19 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.1 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -12,12 +12,14 @@ mod lab;
 #[cfg(windows)] mod media;
 #[cfg(windows)] mod download;
 #[cfg(windows)] mod appearance;
+#[cfg(windows)] mod crypto;
+#[cfg(windows)] mod dbi;
 #[cfg(windows)]
 mod win {
-    use std::{fs, io, mem, os::windows::ffi::{OsStrExt,OsStringExt}, os::windows::fs::MetadataExt, ffi::OsString, path::{Path, PathBuf}, ptr, time::{Instant,SystemTime,UNIX_EPOCH},sync::atomic::Ordering};
+    use std::{fs, io, mem, os::windows::ffi::{OsStrExt,OsStringExt}, os::windows::fs::MetadataExt, ffi::OsString, path::{Path, PathBuf}, ptr, time::{Instant,SystemTime,UNIX_EPOCH},sync::{Arc,atomic::{AtomicBool,Ordering}}};
     use crate::lab::{self, Entry, Observer};
-    use crate::{hyper::{self,Hv,Profile,GB},media,download,wmi,appearance};
-    use std::sync::mpsc::{self,Receiver,Sender};
+    use crate::{hyper::{self,Hv,Profile,GB},media,download,wmi,appearance,dbi};
+    use std::sync::mpsc::{self,Receiver,SyncSender};
     use std::collections::HashMap;
 
     type H = isize;
@@ -30,7 +32,7 @@ mod win {
     const WM_SETFONT:u32=0x30; const BM_GETCHECK:u32=0xf0; const BM_SETCHECK:u32=0xf1;
     const WS_CHILD:u32=0x40000000; const WS_VISIBLE:u32=0x10000000; const WS_TABSTOP:u32=0x10000;
     const WS_BORDER:u32=0x00800000; const WS_OVERLAPPEDWINDOW:u32=0x00cf0000;
-    const NATIVE:u8=1; const HYPER:u8=2; const LAB:u8=4; const SETTINGS:u8=8; const GUEST:u8=16; const ALL:u8=15; const OWNER:u32=0xb;
+    const NATIVE:u8=1; const HYPER:u8=2; const LAB:u8=4; const SETTINGS:u8=8; const GUEST:u8=16; const TOOLS:u8=32; const ALL:u8=47; const OWNER:u32=0xb;
     const TAB_FIRST:usize=101; const HOST:usize=200; const TITLE:usize=201; const INFO:usize=202;
     const RAM:usize=203; const NET:usize=204; const CAM:usize=205; const MIC:usize=206; const CLIP:usize=207;
     const GO_NATIVE:usize=208; const GO_BACKEND:usize=209; const GO_LAB:usize=210; const ANIM:usize=211; const GLASS:usize=212; const LIGHT:usize=213; const NORMAL:usize=214; const BEAUTIFUL:usize=215; const PREVIEW:usize=216; const QUALITY:usize=217;
@@ -39,6 +41,8 @@ mod win {
     const LANG_RU:usize=226;const LANG_UK:usize=227;const LANG_EN:usize=228;const HOVER:usize=229;const WINTER:usize=230;const SNOW:usize=231;const FULL:usize=232;const MEM_REFRESH:usize=233;
     const HV_CPU:usize=260;const HV_CAP:usize=261;const HV_BUD:usize=262;const HV_SWITCH:usize=263;const HV_RESET:usize=264;const HV_FIXED:usize=265;const HV_IMPORT:usize=266;const HV_MEDIA:usize=267;const HV_GET:usize=268;const HV_READY:usize=269;const HV_STOP:usize=270;const HV_EMERGENCY:usize=271;const HV_COMPACT:usize=272;const HV_RESTORE:usize=273;const HV_MANAGER:usize=274;const HV_STATE:usize=275;const LAB_EMERGENCY:usize=276;const G_AUTO:usize=277;
     const WALL:usize=285;const WALL_CLEAR:usize=286;const VOL_LABEL:usize=287;const WALL_NAME:usize=288;const HV_RAM:usize=278;const HV_NET:usize=279;const HV_REFRESH:usize=280;
+    const HV_CAM:usize=290;const HV_MIC:usize=291;const HV_CLIP:usize=292;const HV_SWITCHES:usize=293;
+    const TOOL_URL:usize=294;const TOOL_HASH:usize=295;const TOOL_VHDX:usize=296;const TOOL_WIM:usize=297;const TOOL_ESD:usize=298;const DBI_SCAN:usize=299;const DBI_BUILD:usize=300;const TOOL_STATUS:usize=301;const CANCEL_WORK:usize=302;const CLEAN_BASE:usize=303;const OPEN_DATA:usize=304;const COPY_DIAG:usize=305;const REM_WINDOW:usize=306;const REM_SYSTEM:usize=307;const GITHUB:usize=308;const LAB_FILTER:usize=309;const LAB_COMMAND:usize=310;const G_FILE_LIMIT:usize=311;const G_ACL_LIMIT:usize=312;
     const WM_CTLCOLORLISTBOX:u32=0x134;const LB_ADDSTRING:u32=0x180;const LB_RESETCONTENT:u32=0x184;const LB_SETHORIZONTALEXTENT:u32=0x194;
     const WS_VSCROLL:u32=0x00200000;const WS_HSCROLL:u32=0x00100000;
 
@@ -96,6 +100,14 @@ mod win {
         fn KillTimer(h:H,id:usize)->i32;
         fn MessageBoxW(h:H,text:*const u16,title:*const u16,flags:u32)->i32;
         fn IsIconic(h:H)->i32;
+        fn IsZoomed(h:H)->i32;
+        fn IsWindowVisible(h:H)->i32;
+        fn GetSystemMetrics(index:i32)->i32;
+        fn OpenClipboard(h:H)->i32;
+        fn CloseClipboard()->i32;
+        fn EmptyClipboard()->i32;
+        fn SetClipboardData(format:u32,memory:H)->H;
+        fn GetWindowTextLengthW(h:H)->i32;
         fn TrackMouseEvent(e:*mut TrackMouse)->i32;
         fn GetWindowLongPtrW(h:H,index:i32)->isize;
         fn SetWindowLongPtrW(h:H,index:i32,value:isize)->isize;
@@ -138,26 +150,33 @@ mod win {
     #[link(name="kernel32")] extern "system" {
         fn GetModuleHandleW(name:*const u16)->H;
         fn GlobalMemoryStatusEx(m:*mut Memory)->i32;
+        fn GlobalAlloc(flags:u32,size:usize)->H;
+        fn GlobalLock(h:H)->*mut core::ffi::c_void;
+        fn GlobalUnlock(h:H)->i32;
+        fn GlobalFree(h:H)->H;
     }
     #[link(name="shell32")] extern "system" {
         fn ShellExecuteW(hwnd:H,op:*const u16,file:*const u16,parameters:*const u16,dir:*const u16,show:i32)->H;
     }
 
+    #[link(name="dwmapi")]extern "system"{fn DwmSetWindowAttribute(h:H,attr:u32,value:*const u32,size:u32)->i32;fn DwmExtendFrameIntoClientArea(h:H,margins:*const [i32;4])->i32;}
+    unsafe fn chrome(h:H){let (_,side,_,accent)=palette((*APP).winter);let margins=[0;4];DwmExtendFrameIntoClientArea(h,&margins);for (a,v) in [(38,1),(20,1),(34,accent),(35,side),(36,rgb(235,248,248))]{DwmSetWindowAttribute(h,a,&v,4);}}
+    unsafe fn copy_clip(h:H,s:&str)->io::Result<()>{let w=wide(s);let mem=GlobalAlloc(2,w.len()*2);if mem==0{return Err(io::Error::last_os_error())}let p=GlobalLock(mem);if p.is_null(){GlobalFree(mem);return Err(io::Error::last_os_error())}ptr::copy_nonoverlapping(w.as_ptr(),p.cast::<u16>(),w.len());GlobalUnlock(mem);if OpenClipboard(h)==0{GlobalFree(mem);return Err(io::Error::last_os_error())}let ok=EmptyClipboard()!=0&&SetClipboardData(13,mem)!=0;CloseClipboard();if !ok{GlobalFree(mem);return Err(io::Error::last_os_error())}Ok(())}
     struct Control {h:H,id:usize,group:u8,x:i32,y:i32,w:i32,height:i32}
-    enum WorkerEvent{Progress(String),Done(Result<String,String>,usize)}
-    struct Request{mode:String,ram:u64,cpu:u64,capacity:u64,budget:u64,net:bool,switch:String,reset:bool,fixed:bool,path:Option<PathBuf>}
+    enum WorkerEvent{Progress(String),Pick(Vec<media::Choice>,SyncSender<Option<u32>>),Switches(Vec<String>),CancelEnabled(bool),Done(Result<String,String>,usize),Monitor(Result<(bool,String),String>)}
+    struct Request{mode:String,ram:u64,cpu:u64,capacity:u64,budget:u64,net:bool,switch:String,reset:bool,fixed:bool,path:Option<PathBuf>,cam:bool,mic:bool,files:bool,url:String,hash:String}
     struct App {
-        hwnd:H, instance:H, controls:Vec<Control>, tab:usize, selected_hv:usize,
+        hwnd:H, instance:H, controls:Vec<Control>, tab:usize, selected_hv:usize, last_system:usize, built:u8, remember_window:bool, remember_system:bool,
         bg:H, side:H, edit:H, accent:H, font:H, title_font:H,
         glass:bool, quality:usize, icon:H, animated:bool, marker:f64, from:f64, to:f64, beginning:Instant,
         lang:usize,winter:bool,snow:bool,snow_phase:u32,hover_anim:bool,hover_id:usize,hover_out:usize,hover_clock:Instant,
-        wallpaper:Option<PathBuf>,guest:bool,entries:Vec<Entry>,log_limited:bool,worker:Option<Receiver<WorkerEvent>>,budget_watch:bool,auto_guest:bool,guest_tripped:bool,changes:HashMap<String,Instant>,acls:HashMap<String,Instant>,observer:Option<Observer>,full:bool,placement:Option<Placement>,style:isize,
+        wallpaper:Option<PathBuf>,guest:bool,entries:Vec<Entry>,log_limited:bool,worker:Option<Receiver<WorkerEvent>>,monitor:Option<Receiver<WorkerEvent>>,cancel:Option<Arc<AtomicBool>>,cancel_enabled:bool,budget_watch:bool,auto_guest:bool,guest_tripped:bool,file_limit:usize,acl_limit:usize,changes:HashMap<String,Instant>,acls:HashMap<String,Instant>,observer:Option<Observer>,full:bool,placement:Option<Placement>,style:isize,
     }
     // The pointer is accessed only on the single window/message-loop thread.
     static mut APP:*mut App=ptr::null_mut();
     fn mode(id:usize)->&'static str{match id{102=>"win10",103=>"win11",104=>"win11-21h2",_=>"native"}}
     fn tr(ru:&'static str,uk:&'static str,en:&'static str)->&'static str{unsafe{if APP.is_null(){ru}else{match (*APP).lang{1=>uk,2=>en,_=>ru}}}}
-    fn name(id:usize)->&'static str{match id{102=>"Windows 10 LTSC 2019",103=>"Windows 11",104=>"Windows 11 21H2",105=>"Malware LAB",106=>tr("Настройки","Налаштування","Settings"),_=>tr("Оригинальный Sandbox","Оригінальний Sandbox","Original Sandbox")}}
+    fn name(id:usize)->&'static str{match id{102=>"Windows 10 LTSC 2019",103=>"Windows 11",104=>"Windows 11 21H2",105=>"Malware LAB",106=>tr("Настройки","Налаштування","Settings"),107=>tr("Инструменты","Інструменти","Tools"),_=>tr("Оригинальный Sandbox","Оригінальний Sandbox","Original Sandbox")}}
     fn prefs_dir()->io::Result<PathBuf>{std::env::var_os("LOCALAPPDATA").map(|p|PathBuf::from(p).join("WindowsSandboxManagerCS")).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"LOCALAPPDATA"))}
     fn pref(key:&str)->Option<String>{prefs_dir().ok().and_then(|p|fs::read_to_string(p.join(key)).ok()).map(|s|s.trim().to_owned())}
     fn store_pref(key:&str,value:&str)->io::Result<()>{let p=prefs_dir()?;fs::create_dir_all(&p)?;fs::write(p.join(key),value)}
@@ -190,7 +209,7 @@ mod win {
         if result<=32{Err(io::Error::new(io::ErrorKind::Other,format!("ShellExecute: {result}")))}else{Ok(())}
     }
     unsafe fn input(id:usize)->String{
-        let mut val=vec![0u16;32768];let n=GetWindowTextW(get(id),val.as_mut_ptr(),val.len() as i32);
+        let ctl=get(id);if ctl==0{return String::new()}let len=GetWindowTextLengthW(ctl).clamp(0,32767) as usize;let mut val=vec![0u16;len+1];let n=GetWindowTextW(ctl,val.as_mut_ptr(),val.len() as i32);
         String::from_utf16_lossy(&val[..n.max(0) as usize])
     }
     unsafe fn refresh_memory(){
@@ -218,7 +237,7 @@ mod win {
         launch(h,&file,"")
     }
     unsafe fn launch_lab(h:H)->io::Result<()>{
-        sandbox_available()?;let ram=ram_limit()?;
+        ensure_group(NATIVE);sandbox_available()?;let ram=ram_limit()?;
         if MessageBoxW(h,wide(tr("Откроется Sandbox LAB: сеть, камера, микрофон, vGPU и буфер обмена выключены. Только папка с наблюдателем доступна для чтения. Журнал исчезнет при закрытии гостя. Продолжить?","Відкриється Sandbox LAB: мережа, камера, мікрофон, vGPU та буфер обміну вимкнені. Лише папка зі спостерігачем доступна для читання. Журнал зникне при закритті гостя. Продовжити?","Sandbox LAB disables networking, camera, microphone, vGPU and clipboard. Only the observer folder is mapped read-only. Guest logs are discarded on close. Continue?")).as_ptr(),wide("Malware LAB").as_ptr(),0x124)!=6{return Ok(());}
         let root=prefs_dir()?.join("RustLab");fs::create_dir_all(&root)?;
         for parent in root.ancestors(){if fs::symlink_metadata(parent)?.file_attributes()&0x400!=0{return Err(io::Error::new(io::ErrorKind::InvalidInput,"Reparse point in observer folder"));}}
@@ -239,16 +258,18 @@ mod win {
     }
     unsafe fn log_add(row:Entry){
         if (*APP).entries.len()>=lab::MAX_ROWS{(*APP).log_limited=true;return;}
-        let display=wide(&row.display());SendMessageW(get(LAB_LIST),LB_ADDSTRING,0,display.as_ptr() as L);
+        if matches_filter(&row,&input(LAB_FILTER).to_lowercase()){let display=wide(&row.display());SendMessageW(get(LAB_LIST),LB_ADDSTRING,0,display.as_ptr() as L);}
         (*APP).entries.push(row);
     }
+    fn matches_filter(row:&Entry,filter:&str)->bool{filter.is_empty()||row.display().to_lowercase().contains(filter)}
+    unsafe fn filter_log(){let h=get(LAB_LIST);if h==0{return}let filter=input(LAB_FILTER).to_lowercase();SendMessageW(h,0x000b,0,0);SendMessageW(h,LB_RESETCONTENT,0,0);for row in &(*APP).entries{if matches_filter(row,&filter){let d=wide(&row.display());SendMessageW(h,LB_ADDSTRING,0,d.as_ptr() as L);}}SendMessageW(h,0x000b,1,0);InvalidateRect(h,ptr::null(),1);log_status((*APP).observer.is_some());}
     unsafe fn import_log(h:H)->io::Result<()>{
         if let Some(path)=choose_file(h,false){let rows=lab::load(&path)?;SendMessageW(get(LAB_LIST),LB_RESETCONTENT,0,0);(*APP).entries.clear();(*APP).log_limited=false;for row in rows{log_add(row);}log_status(false);}
         Ok(())
     }
     unsafe fn log_status(running:bool){
-        let count=(*APP).entries.len();text(LAB_STATUS,&format!("{}: {} / {} • {}",tr("Записей","Записів","Records"),count,lab::MAX_ROWS,if (*APP).log_limited{tr("Лимит: события пропущены","Ліміт: події пропущено","Limit: events omitted")}else if running{tr("Наблюдение","Спостереження","Watching")}else{tr("Остановлено","Зупинено","Stopped")}));
-        if (*APP).guest{EnableWindow(get(G_START),(!running) as i32);EnableWindow(get(G_STOP),running as i32);EnableWindow(get(G_FOLDER),(!running) as i32);EnableWindow(get(G_AUTO),(!running) as i32);}
+        let count=(*APP).entries.len();let filter=input(LAB_FILTER).to_lowercase();let visible=if filter.is_empty(){count}else{(&(*APP).entries).iter().filter(|r|matches_filter(r,&filter)).count()};text(LAB_STATUS,&format!("{}: {} / {} • {}",tr("Записей","Записів","Records"),visible,count,if (*APP).log_limited{tr("Лимит: события пропущены","Ліміт: події пропущено","Limit: events omitted")}else if running{tr("Наблюдение","Спостереження","Watching")}else{tr("Остановлено","Зупинено","Stopped")}));
+        if (*APP).guest{EnableWindow(get(G_START),(!running) as i32);EnableWindow(get(G_STOP),running as i32);EnableWindow(get(G_FOLDER),(!running) as i32);EnableWindow(get(G_AUTO),(!running) as i32);EnableWindow(get(G_FILE_LIMIT),(!running) as i32);EnableWindow(get(G_ACL_LIMIT),(!running) as i32);}
     }
     unsafe fn drain_observer(){
         let mut rows=Vec::new();let mut dropped=0;
@@ -261,7 +282,7 @@ mod win {
                 let now=Instant::now();
                 let map=if row.kind=="ACL"{&mut (*APP).acls}else{&mut (*APP).changes};
                 map.retain(|_,t|now.duration_since(*t).as_secs()<5);map.insert(row.path.clone(),now);
-                if row.kind=="WARNING"||(*APP).acls.len()>=20||(*APP).changes.len()>=100{(*APP).guest_tripped=true;}
+                if row.kind=="WARNING"||(*APP).acls.len()>=(*APP).acl_limit||(*APP).changes.len()>=(*APP).file_limit{(*APP).guest_tripped=true;}
             }
             log_add(row);
         }
@@ -285,9 +306,11 @@ mod win {
         let folder=PathBuf::from(input(G_FOLDER));
         (*APP).auto_guest=false;(*APP).guest_tripped=false;(*APP).changes.clear();(*APP).acls.clear();
         if checked(G_AUTO){
+            (*APP).file_limit=hv_numbers(G_FILE_LIMIT,10,10000).map_err(|e|io::Error::new(io::ErrorKind::InvalidInput,e))? as usize;
+            (*APP).acl_limit=hv_numbers(G_ACL_LIMIT,5,10000).map_err(|e|io::Error::new(io::ErrorKind::InvalidInput,e))? as usize;
             let verify=(||->Result<bool,String>{let _com=wmi::Apartment::init()?;let scope=wmi::Scope::connect(r"root\cimv2")?;let machine=scope.one("Win32_ComputerSystem")?;Ok(machine.text("Manufacturer")?.eq_ignore_ascii_case("Microsoft Corporation")&&machine.text("Model")?.eq_ignore_ascii_case("Virtual Machine"))})();
             if verify!=Ok(true){return Err(io::Error::new(io::ErrorKind::Other,"Guest VM could not be confirmed. Auto-off not armed."))}
-            if MessageBoxW(h,wide("ARM GUEST SHUTDOWN? This shuts down the current Windows instance if 100 distinct file changes or 20 ACL events occur in 5 seconds, or events are lost. False positives are possible. Never arm on your host.").as_ptr(),wide("Malware LAB").as_ptr(),0x124)!=6{return Ok(());}
+            if MessageBoxW(h,wide(&format!("ARM GUEST SHUTDOWN? This shuts down the current Windows instance if {} distinct file changes or {} ACL events occur in 5 seconds, or events are lost. False positives are possible. Never arm on your host.",(*APP).file_limit,(*APP).acl_limit)).as_ptr(),wide("Malware LAB").as_ptr(),0x124)!=6{return Ok(());}
             (*APP).auto_guest=true;
         }
         let obs=Observer::start(&folder)?;
@@ -298,56 +321,80 @@ mod win {
     }
     unsafe fn hv_numbers(id:usize,min:u64,max:u64)->Result<u64,String>{let n=input(id).trim().parse::<u64>().map_err(|_|"Enter a valid number".to_owned())?;if n<min||n>max{return Err(format!("Value must be {min}..{max}"))}Ok(n)}
     unsafe fn hv_request(id:usize,h:H)->Result<Option<Request>,String>{
-        let t=if (*APP).tab==105{(*APP).selected_hv}else{(*APP).tab};let mode=mode(t).to_owned();
-        let resource=matches!(id,GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET);
+        let t=if matches!((*APP).tab,105|107){(*APP).selected_hv}else{(*APP).tab};let mode=mode(t).to_owned();ensure_group(HYPER);
+        let resource=matches!(id,GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD);
         let (ram,cpu,capacity,budget)=if resource{
             let m=memory().map_err(hyper::err)?;
             let ram=hv_numbers(HV_RAM,if t==102{2048}else{4096},(m.total/1048576).saturating_sub(1024))?;
             if ram>(m.free/1048576).saturating_sub(512){return Err("Insufficient free RAM (512 MiB reserved for host)".into())}
             let cpu=hv_numbers(HV_CPU,if t==102{1}else{2},std::thread::available_parallelism().map(|n|n.get() as u64).unwrap_or(1))?;
             let capacity=hv_numbers(HV_CAP,if t==102{32}else{64},2048)?*GB;let budget=hv_numbers(HV_BUD,0,16384)?*GB;
-            if checked(HV_FIXED)&&budget>0&&budget<capacity+ram*1048576+2*GB{return Err("Fixed disk budget must include capacity + RAM + 2 GiB".into())}(ram,cpu,capacity,budget)
+            if matches!(id,HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD)&&checked(HV_FIXED)&&budget>0&&budget<capacity+ram*1048576+2*GB{return Err("Fixed disk budget must include capacity + RAM + 2 GiB".into())}(ram,cpu,capacity,budget)
         }else{(2048,2,40*GB,0)};
         let file_filter=if id==HV_IMPORT{"VHDX (*.vhdx)\0*.vhdx\0\0"}else{"Windows media (*.iso;*.wim;*.esd)\0*.iso;*.wim;*.esd\0\0"};
-        let path=if matches!(id,HV_IMPORT|HV_MEDIA){match choose_file_filter(h,false,file_filter){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
-        if matches!(id,HV_EMERGENCY|LAB_EMERGENCY|HV_RESTORE|GO_LAB|HV_READY|HV_GET|HV_COMPACT){
+        let path=if matches!(id,HV_IMPORT|HV_MEDIA|DBI_SCAN|DBI_BUILD){match choose_file_filter(h,false,if matches!(id,DBI_SCAN|DBI_BUILD){"ISO / WIM\0*.iso;*.wim\0\0"}else{file_filter}){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
+        if matches!(id,HV_EMERGENCY|LAB_EMERGENCY|HV_RESTORE|GO_LAB|HV_READY|HV_GET|HV_COMPACT|CLEAN_BASE){
             let prompt=match id{
                 HV_EMERGENCY|LAB_EMERGENCY=>tr("Аварийно выключить только выбранную VM? Несохранённые данные гостя будут потеряны.","Аварійно вимкнути лише вибрану VM? Незбережені дані буде втрачено.","Power off only the selected VM? Unsaved guest data will be lost."),
                 HV_RESTORE=>tr("Восстановить собственную контрольную точку? Изменения сеанса будут удалены.","Відновити власну контрольну точку? Зміни сеансу буде видалено.","Restore the owned checkpoint? Session changes will be discarded."),
                 GO_LAB=>tr("Защищённый LAB: сеть и перенаправления отключены, отдельный слой записи. Изоляция не абсолютна. Продолжить?","Захищений LAB: мережу й перенаправлення вимкнено, окремий шар запису. Ізоляція не абсолютна. Продовжити?","Protected LAB: network and redirection disabled, separate write layer. Isolation is not absolute. Continue?"),
                 HV_READY=>tr("Windows настроена и виртуальная машина выключена?","Windows налаштована та VM вимкнена?","Windows setup complete and VM powered off?"),
                 HV_GET=>tr("Загрузить официальный ISO Microsoft и подготовить VHDX? Архивные ссылки могут не работать. Нужен временный запас диска.","Завантажити офіційний ISO Microsoft та підготувати VHDX? Архівні посилання можуть не працювати.","Download Microsoft ISO and create VHDX? Historical links may be unavailable; temporary free space is needed."),
-                _=>tr("Уплотнить собственный выключенный динамический VHDX?","Ущільнити власний вимкнений динамічний VHDX?","Compact the owned offline dynamic VHDX?")};
+                CLEAN_BASE=>tr("Очистить хранилище компонентов гостя через DISM и сжать его VHDX?","Очистити сховище компонентів гостя та стиснути VHDX?","Run offline guest component cleanup and compact its VHDX?"),_=>tr("Уплотнить собственный выключенный динамический VHDX?","Ущільнити власний вимкнений динамічний VHDX?","Compact the owned offline dynamic VHDX?")};
             if MessageBoxW(h,wide(prompt).as_ptr(),wide("Windows Sandbox Manager").as_ptr(),0x124)!=6{return Ok(None);}
         }
-        Ok(Some(Request{mode,ram,cpu,capacity,budget,net:checked(HV_NET),switch:input(HV_SWITCH),reset:checked(HV_RESET),fixed:checked(HV_FIXED),path}))
+        let url=input(TOOL_URL).trim().to_owned();let hash=input(TOOL_HASH).trim().to_owned();
+        if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){download::validate_custom(&url,&hash)?;if MessageBoxW(h,wide("Download this image from the specified HTTPS publisher and verify SHA-256? Only use trusted, licensed media.").as_ptr(),wide("Download").as_ptr(),0x124)!=6{return Ok(None);}}
+        if matches!(id,GO_BACKEND)&& (checked(HV_CAM)||checked(HV_MIC)||checked(HV_CLIP))&&MessageBoxW(h,wide("Device redirection reduces isolation. Enable it only for a trusted normal VM, never malware testing. Continue?").as_ptr(),wide("Hyper-V").as_ptr(),0x124)!=6{return Ok(None);}
+        Ok(Some(Request{mode,ram,cpu,capacity,budget,net:checked(HV_NET),switch:input(HV_SWITCH),reset:checked(HV_RESET),fixed:checked(HV_FIXED),path,cam:checked(HV_CAM),mic:checked(HV_MIC),files:checked(HV_CLIP),url,hash}))
     }
-    unsafe fn set_busy(busy:bool){for id in [GO_BACKEND,GO_LAB,HV_IMPORT,HV_MEDIA,HV_GET,HV_READY,HV_STOP,HV_EMERGENCY,LAB_EMERGENCY,HV_COMPACT,HV_RESTORE,HV_REFRESH]{EnableWindow(get(id),(!busy) as i32);} }
+    unsafe fn set_busy(busy:bool){for id in [GO_BACKEND,GO_LAB,HV_IMPORT,HV_MEDIA,HV_GET,HV_READY,HV_STOP,HV_EMERGENCY,LAB_EMERGENCY,HV_COMPACT,HV_RESTORE,HV_REFRESH,HV_SWITCHES,DBI_SCAN,DBI_BUILD,TOOL_VHDX,TOOL_WIM,TOOL_ESD,CLEAN_BASE]{let h=get(id);if h!=0{EnableWindow(h,(!busy) as i32);}}EnableWindow(get(CANCEL_WORK),(busy&&(*APP).cancel_enabled) as i32);}
     unsafe fn start_worker(h:H,id:usize)->Result<(),String>{
         if (*APP).worker.is_some(){return Err("A VM operation is already in progress".into())}
         let req=match hv_request(id,h)?{Some(x)=>x,None=>return Ok(())};let (tx,rx)=mpsc::channel();
-        (*APP).worker=Some(rx);set_busy(true);text(HV_STATE,"Working…");text(LAB_STATUS,"Hyper-V: working…");SetTimer(h,5,100,0);
+        let cancel=Arc::new(AtomicBool::new(false));(*APP).cancel=Some(cancel.clone());(*APP).cancel_enabled=matches!(id,HV_GET|DBI_SCAN|DBI_BUILD|TOOL_VHDX|TOOL_WIM|TOOL_ESD);
+        (*APP).worker=Some(rx);set_busy(true);text(HV_STATE,"Working…");text(LAB_STATUS,"Hyper-V: working…");text(TOOL_STATUS,"Working…");SetTimer(h,5,100,0);
         std::thread::spawn(move||{let progress=|s:String|{let _=tx.send(WorkerEvent::Progress(s));};
+            let select=|items:Vec<media::Choice>|->Result<u32,String>{let (sx,rx)=mpsc::sync_channel(1);tx.send(WorkerEvent::Pick(items,sx)).map_err(hyper::err)?;rx.recv().map_err(hyper::err)?.ok_or("Image selection cancelled".into())};
             let res=(||->Result<String,String>{
-                let _lock=hyper::lock()?;let _com=wmi::Apartment::init()?;let hv=Hv::new()?;
-                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET){
+                let _lock=hyper::lock()?;
+                if matches!(id,DBI_SCAN|DBI_BUILD){return dbi::from_media(&req.mode,&req.path.ok_or("Missing WIM/ISO")?,id==DBI_BUILD,&progress,&select,&cancel);}
+                let downloaded=if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){
+                    let base=hyper::root()?.parent().ok_or("Data path")?.join("Downloads");fs::create_dir_all(&base).map_err(hyper::err)?;hyper::safe_dir(&base)?;
+                    let folder=base.join(hyper::unique());fs::create_dir(&folder).map_err(hyper::err)?;
+                    let ext=if id==TOOL_VHDX{"vhdx"}else if id==TOOL_WIM{"wim"}else{"esd"};
+                    let path=download::custom(&req.url,&req.hash,ext,&req.mode,&folder,&progress,&cancel)?;
+                    if id==TOOL_VHDX{return Ok(format!("Verified VHDX downloaded. Use Import VHDX after you review it.\n{}",path.display()))}
+                    let _=tx.send(WorkerEvent::CancelEnabled(false));Some(path)
+                }else{None};
+                let _com=wmi::Apartment::init()?;let hv=Hv::new()?;
+                if id==HV_SWITCHES{let mut switches=Vec::new();for sw in hv.scope.query("SELECT * FROM Msvm_VirtualEthernetSwitch")?{switches.push(sw.text("ElementName")?);}switches.sort();switches.dedup();tx.send(WorkerEvent::Switches(switches)).map_err(hyper::err)?;return Ok(String::new())}
+                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD){
                     let folder=hyper::folder(&req.mode)?;
                     let result=(||->Result<Profile,String>{
                         if id==HV_IMPORT{media::import(&hv,&req.mode,folder.clone(),req.path.ok_or("Missing VHDX")?,req.budget,req.ram,req.cpu)}
-                        else if id==HV_MEDIA{media::deploy(&hv,&req.mode,folder.clone(),&req.path.ok_or("Missing media")?,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress)}
-                        else{let iso=download::get(&req.mode,&folder,&progress)?;let p=media::deploy(&hv,&req.mode,folder.clone(),&iso,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress)?;std::fs::remove_file(iso).map_err(hyper::err)?;Ok(p)}
+                        else if id==HV_MEDIA{media::deploy(&hv,&req.mode,folder.clone(),&req.path.ok_or("Missing media")?,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress,&select)}
+                        else if let Some(path)=downloaded{let p=media::deploy(&hv,&req.mode,folder.clone(),&path,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress,&select)?;let _=fs::remove_file(path);Ok(p)}
+                        else{
+                          // Keep the temporary download outside the VM folder so
+                          // the VM budget does not include the installer.
+                          let base=hyper::root()?.parent().ok_or("Data path")?.join("Downloads");fs::create_dir_all(&base).map_err(hyper::err)?;hyper::safe_dir(&base)?;
+                          let d=base.join(hyper::unique());fs::create_dir(&d).map_err(hyper::err)?;
+                          let iso=download::get(&req.mode,&d,&progress,&cancel)?;let _=tx.send(WorkerEvent::CancelEnabled(false));
+                          let p=media::deploy(&hv,&req.mode,folder.clone(),&iso,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress,&select)?;let _=fs::remove_file(iso);Ok(p)
+                        }
                     })();
                     let p=result.map_err(|e|format!("{e} | New files/logs: {}",folder.display()))?;
-                    return Ok(format!("{}: VHDX ready. Start, finish guest setup, power off, then mark ready.",p.name()))
+                    return Ok(format!("{}: VHDX ready. Start, finish setup, power off, then mark ready.",p.name()))
                 }
                 let mut p=Profile::load(&req.mode)?;
                 match id{
-                    GO_BACKEND|GO_LAB=>{progress("Validating VM, resources and isolation…".into());hv.start(&mut p,req.ram,req.cpu,req.net,&req.switch,req.reset,id==GO_LAB,req.budget)?;Ok("VM start requested; VMConnect opened".into())},
+                    GO_BACKEND|GO_LAB=>{progress("Validating VM, resources and isolation…".into());hv.start(&mut p,req.ram,req.cpu,req.net,&req.switch,req.reset,id==GO_LAB,req.budget,req.cam,req.mic,req.files)?;Ok("VM start requested; VMConnect opened".into())},
                     HV_READY=>{if !hv.off(&p)?||p.maintenance||p.lab{return Err("VM not safely powered off".into())}p.ready=true;p.save()?;Ok("Profile marked ready after user confirmation".into())},
                     HV_STOP=>{hv.stop(&p,false)?;Ok("Guest shutdown requested".into())},
                     HV_EMERGENCY|LAB_EMERGENCY=>{hv.stop(&p,true)?;Ok("Emergency power off confirmed".into())},
                     HV_RESTORE=>{hv.reset(&mut p)?;Ok("Checkpoint restore completed".into())},
-                    HV_COMPACT=>{let before=p.used()?;hv.compact(&mut p)?;Ok(format!("Compaction {:.2} → {:.2} GiB",before as f64/GB as f64,p.used()? as f64/GB as f64))},
+                    HV_COMPACT|CLEAN_BASE=>{let before=p.used()?;hv.compact(&mut p,id==CLEAN_BASE)?;Ok(format!("Compaction {:.2} → {:.2} GiB",before as f64/GB as f64,p.used()? as f64/GB as f64))},
                     HV_REFRESH=>Ok(format!("{} • {} • {:.1} GiB / {:.1} GiB capacity",if hv.off(&p)?{"Off"}else{"Active"},if p.ready{"Ready"}else{"Setup required"},p.used()? as f64/GB as f64,p.capacity as f64/GB as f64)),
                     _=>Err("Unknown operation".into())
                 }
@@ -355,21 +402,48 @@ mod win {
             let _=tx.send(WorkerEvent::Done(res,id));
         });Ok(())
     }
+    unsafe fn ask_choice(h:H,items:Vec<media::Choice>)->Option<u32>{
+        for (n,c) in items.iter().enumerate(){let txt=format!("{} / {} • Index {}\n{}\n{:.2} GiB\n\nYes = select this edition; No = next; Cancel = cancel.",n+1,items.len(),c.index,c.name,c.bytes as f64/GB as f64);
+            match MessageBoxW(h,wide(&txt).as_ptr(),wide("Windows image selection").as_ptr(),0x123){6=>return Some(c.index),7=>continue,_=>return None}
+        }None
+    }
     unsafe fn worker_poll(h:H){let mut events=Vec::new();if let Some(rx)=(*APP).worker.as_ref(){while let Ok(e)=rx.try_recv(){events.push(e);}}
         for event in events{match event{
-            WorkerEvent::Progress(s)=>{text(HV_STATE,&s);text(LAB_STATUS,&s);},
-            WorkerEvent::Done(res,origin)=>{(*APP).worker=None;KillTimer(h,5);set_busy(false);match res{Ok(s)=>{if !s.is_empty(){text(HV_STATE,&s);text(LAB_STATUS,&s);}},Err(e)=>{text(HV_STATE,&e);text(LAB_STATUS,&e);if origin!=0{message(h,&e);}else{KillTimer(h,6);(*APP).budget_watch=false;message(h,&format!("Disk budget monitoring stopped: {e}"));}}}if matches!(origin,GO_BACKEND|GO_LAB)&&!(*APP).budget_watch{(*APP).budget_watch=true;SetTimer(h,6,5000,0);}}
+            WorkerEvent::Progress(s)=>{text(HV_STATE,&s);text(LAB_STATUS,&s);text(TOOL_STATUS,&s);},
+            WorkerEvent::Pick(items,tx)=>{let selection=ask_choice(h,items);let _=tx.send(selection);},
+            WorkerEvent::Switches(items)=>{if items.is_empty(){message(h,"No virtual switches found. Disable networking or create a switch in Hyper-V Manager.");}else{for (i,s) in items.iter().enumerate(){match MessageBoxW(h,wide(&format!("{} / {}\n{s}\nUse this switch?",i+1,items.len())).as_ptr(),wide("Hyper-V switch").as_ptr(),0x123){6=>{text(HV_SWITCH,s);break},7=>continue,_=>break}}}},
+            WorkerEvent::CancelEnabled(v)=>{(*APP).cancel_enabled=v;EnableWindow(get(CANCEL_WORK),v as i32);},
+            WorkerEvent::Done(res,origin)=>{(*APP).worker=None;(*APP).cancel=None;(*APP).cancel_enabled=false;KillTimer(h,5);set_busy(false);
+                
+                match res{Ok(s)=>{if !s.is_empty(){text(HV_STATE,&s);text(LAB_STATUS,&s);text(TOOL_STATUS,&s);if matches!(origin,DBI_SCAN|DBI_BUILD|TOOL_VHDX){message(h,&s);}}},Err(e)=>{text(HV_STATE,&e);text(LAB_STATUS,&e);text(TOOL_STATUS,&e);message(h,&e);}}
+                if matches!(origin,GO_BACKEND|GO_LAB)&&!(*APP).budget_watch{(*APP).budget_watch=true;SetTimer(h,6,4000,0);}
+            },WorkerEvent::Monitor(_)=>{}
         }}
     }
     unsafe fn budget_poll(h:H){
+        if let Some(rx)=(*APP).monitor.as_ref(){match rx.try_recv(){Ok(WorkerEvent::Monitor(result))=>{(*APP).monitor=None;match result{Ok((active,s))=>{if !s.is_empty(){text(HV_STATE,&s);text(LAB_STATUS,&s);message(h,&s);}if !active{KillTimer(h,6);(*APP).budget_watch=false;}},Err(e)=>{text(HV_STATE,&format!("Monitor: {e}"));text(LAB_STATUS,&format!("Monitor: {e}"));}}},Err(mpsc::TryRecvError::Disconnected)=>{(*APP).monitor=None;},_=>{}}return}
         if (*APP).worker.is_some(){return;}let folder=match hyper::root(){Ok(p)=>p,Err(_)=>return};if !folder.exists(){KillTimer(h,6);(*APP).budget_watch=false;return;}
-        // Check in a background worker, only after explicit VM work; leave cold start untouched.
-        let (tx,rx)=mpsc::channel();(*APP).worker=Some(rx);set_busy(true);SetTimer(h,5,100,0);
-        std::thread::spawn(move||{let result=(||->Result<String,String>{let _lock=hyper::lock()?;let _com=wmi::Apartment::init()?;let hv=Hv::new()?;for mode in ["win10","win11","win11-21h2"]{let p=match Profile::load(mode){Ok(p)=>p,Err(_)=>continue};if p.budget!=0&&!hv.off(&p)?&&hyper::budget(p.used()?,p.budget).is_err(){hv.stop(&p,p.lab)?;return Ok(format!("Host budget threshold: shutdown requested for {mode}"));}}Ok(String::new())})();let _=tx.send(WorkerEvent::Done(result,0));});
+        let (tx,rx)=mpsc::channel();(*APP).monitor=Some(rx);
+        std::thread::spawn(move||{
+            let result=(||->Result<(bool,String),String>{let _lock=hyper::lock()?;let mut profiles=Vec::new();for mode in ["win10","win11","win11-21h2"]{if let Ok(p)=Profile::load(mode){if p.lab||p.budget!=0||!p.snapshot.is_empty(){profiles.push(p)}}}
+                if profiles.is_empty(){return Ok((false,String::new()))}
+                let _com=wmi::Apartment::init()?;let hv=Hv::new()?;let mut active=false;
+                for mut p in profiles{
+                    if hv.off(&p)?{
+                        if !p.snapshot.is_empty()&&!p.maintenance{hv.reset(&mut p)?;return Ok((true,format!("Session reset completed: {}",p.mode)))}
+                        continue
+                    }
+                    active=true;
+                    if p.lab{if let Err(e)=hv.verify_lab(&p){hv.stop(&p,true)?;return Ok((true,format!("LAB isolation check failed; emergency power off confirmed: {e}")))}}
+                    if p.budget!=0{match p.used().and_then(|used|hyper::budget(used,p.budget)){Err(e)=>{hv.stop(&p,p.lab)?;return Ok((true,format!("Host budget/visibility threshold: shutdown requested for {}: {e}",p.mode)))},Ok(())=>{}}}
+                }
+                Ok((active,String::new()))
+            })();let _=tx.send(WorkerEvent::Monitor(result));
+        });
     }
     unsafe fn add(class:&str,label:&str,id:usize,group:u8,style:u32,x:i32,y:i32,w:i32,height:i32){
         let hwnd=(*APP).hwnd;let instance=(*APP).instance;
-        let h=CreateWindowExW(0,wide(class).as_ptr(),wide(label).as_ptr(),WS_CHILD|WS_VISIBLE|style,x,y,w,height,hwnd,id as H,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,wide(class).as_ptr(),wide(label).as_ptr(),WS_CHILD|style,x,y,w,height,hwnd,id as H,instance,ptr::null_mut());
         if h!=0{
             if class=="BUTTON"&&style&0xf==OWNER{SetWindowSubclass(h,Some(button_proc),id,0);}
             let font=if id==TITLE{(*APP).title_font}else{(*APP).font};
@@ -378,14 +452,21 @@ mod win {
         }
     }
     unsafe fn initialise(){
-        for i in 0..6{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,110+i as i32*65,230,52);}
+        if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.0 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.1 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
         add("STATIC","",INFO,ALL|GUEST,0,286,146,682,64);
-        add("STATIC","",252,NATIVE,0,286,258,250,35);
+        add("BUTTON","F11",FULL,ALL|GUEST,WS_TABSTOP|OWNER,18,608,230,33);
+        if !(*APP).guest{add("BUTTON","Cancel",CANCEL_WORK,ALL,WS_TABSTOP|OWNER,18,550,230,35);EnableWindow(get(CANCEL_WORK),0);}
+        refresh_memory();update_view();update_snow();
+    }
+    unsafe fn ensure_group(group:u8){
+        if (*APP).built&group!=0{return;}(*APP).built|=group;
+        match group{
+            NATIVE=>{        add("STATIC","",252,NATIVE,0,286,258,250,35);
         add("EDIT","2048",RAM,NATIVE,WS_TABSTOP|WS_BORDER|0x2000,560,255,170,34);
         add("BUTTON","",NET,NATIVE,3|WS_TABSTOP,286,319,250,35);
         add("BUTTON","",CAM,NATIVE,3|WS_TABSTOP,555,319,250,35);
@@ -397,31 +478,33 @@ mod win {
         add("BUTTON","",WALL,NATIVE,WS_TABSTOP|OWNER,286,412,250,33);add("BUTTON","",WALL_CLEAR,NATIVE,WS_TABSTOP|OWNER,544,412,185,33);
         add("STATIC","",WALL_NAME,NATIVE,0,738,413,230,33);
         add("STATIC","",289,NATIVE,0,286,463,225,30);add("EDIT","",VOL_LABEL,NATIVE,WS_TABSTOP|WS_BORDER,518,460,450,35);
-        add("STATIC","",281,HYPER,0,286,213,115,24);add("EDIT","4096",HV_RAM,HYPER,WS_TABSTOP|WS_BORDER|0x2000,405,211,100,29);
+},HYPER=>{        add("STATIC","",281,HYPER,0,286,213,115,24);add("EDIT","4096",HV_RAM,HYPER,WS_TABSTOP|WS_BORDER|0x2000,405,211,100,29);
         add("STATIC","vCPU",282,HYPER,0,526,213,60,24);add("EDIT","2",HV_CPU,HYPER,WS_TABSTOP|WS_BORDER|0x2000,589,211,65,29);
-        add("STATIC","",283,HYPER,0,671,213,190,24);add("EDIT","40",HV_CAP,HYPER,WS_TABSTOP|WS_BORDER|0x2000,871,211,97,29);
+        add("STATIC","",283,HYPER,0,671,213,190,24);add("EDIT",if (*APP).selected_hv==102{"40"}else{"64"},HV_CAP,HYPER,WS_TABSTOP|WS_BORDER|0x2000,871,211,97,29);
         add("STATIC","",284,HYPER,0,286,253,195,24);add("EDIT","0",HV_BUD,HYPER,WS_TABSTOP|WS_BORDER|0x2000,485,251,100,29);
         add("BUTTON","",HV_FIXED,HYPER,WS_TABSTOP|3,605,251,360,30);
-        add("BUTTON","",HV_NET,HYPER,WS_TABSTOP|3,286,292,160,30);add("EDIT","Default Switch",HV_SWITCH,HYPER,WS_TABSTOP|WS_BORDER,450,292,518,30);
-        add("BUTTON","",HV_RESET,HYPER,WS_TABSTOP|3,286,331,680,30);
+        add("BUTTON","",HV_NET,HYPER,WS_TABSTOP|3,286,292,160,30);add("EDIT","Default Switch",HV_SWITCH,HYPER,WS_TABSTOP|WS_BORDER,450,292,365,30);add("BUTTON","",HV_SWITCHES,HYPER,WS_TABSTOP|OWNER,824,292,144,30);
+        add("BUTTON","",HV_CAM,HYPER,WS_TABSTOP|3,286,324,195,29);
+        add("BUTTON","",HV_MIC,HYPER,WS_TABSTOP|3,491,324,195,29);add("BUTTON","",HV_CLIP,HYPER,WS_TABSTOP|3,694,324,274,29);
+        add("BUTTON","",HV_RESET,HYPER,WS_TABSTOP|3,286,354,682,29);
         SendMessageW(get(HV_RESET),BM_SETCHECK,1,0);
-        add("STATIC","",HV_STATE,HYPER,0,286,367,682,53);
+        add("STATIC","",HV_STATE,HYPER,0,286,386,682,34);
         for (id,x,y,w) in [(GO_BACKEND,286,423,330),(HV_STOP,626,423,342),(HV_GET,286,469,218),(HV_IMPORT,514,469,218),(HV_MEDIA,742,469,226),(HV_READY,286,515,218),(HV_RESTORE,514,515,218),(HV_COMPACT,742,515,226),(HV_EMERGENCY,286,561,218),(HV_MANAGER,514,561,218),(HV_REFRESH,742,561,226)]{add("BUTTON","",id,HYPER,WS_TABSTOP|OWNER,x,y,w,40);}
 
-        add("BUTTON","",LAB_NATIVE,LAB,WS_TABSTOP|OWNER,286,248,316,44);
-        add("BUTTON","",GO_LAB,LAB,WS_TABSTOP|OWNER,610,248,358,44);
-        add("BUTTON","",LAB_IMPORT,LAB,WS_TABSTOP|OWNER,286,301,316,42);
-        add("BUTTON","",LAB_EMERGENCY,LAB,WS_TABSTOP|OWNER,610,301,358,42);
-        let folder=std::env::var_os("USERPROFILE").map(PathBuf::from).map(|p|p.join("Desktop").to_string_lossy().into_owned()).unwrap_or_default();
-        add("EDIT",&folder,G_FOLDER,GUEST,WS_TABSTOP|WS_BORDER,286,240,682,35);
-        add("BUTTON","",G_START,GUEST,WS_TABSTOP|OWNER,286,288,220,42);
-        add("BUTTON","",G_STOP,GUEST,WS_TABSTOP|OWNER,516,288,220,42);
-        add("BUTTON","",G_SAVE,GUEST,WS_TABSTOP|OWNER,746,288,222,42);
-        add("BUTTON","Auto-off (guest only)",G_AUTO,GUEST,WS_TABSTOP|3,286,330,682,24);
-        add("STATIC","",LAB_STATUS,LAB|GUEST,0,286,353,682,29);
-        add("LISTBOX","",LAB_LIST,LAB|GUEST,WS_TABSTOP|WS_BORDER|WS_VSCROLL|WS_HSCROLL|0x100,286,389,682,235);
-        SendMessageW(get(LAB_LIST),LB_SETHORIZONTALEXTENT,2600,0);
-        add("BUTTON","Русский",LANG_RU,SETTINGS,WS_TABSTOP|OWNER,286,238,209,42);
+},LAB=>{        add("BUTTON","",LAB_NATIVE,LAB,WS_TABSTOP|OWNER,286,221,316,42);
+        add("BUTTON","",GO_LAB,LAB,WS_TABSTOP|OWNER,610,221,358,42);
+        add("BUTTON","",LAB_IMPORT,LAB,WS_TABSTOP|OWNER,286,270,316,42);
+        add("BUTTON","",LAB_EMERGENCY,LAB,WS_TABSTOP|OWNER,610,270,358,42);
+        add("BUTTON","",LAB_COMMAND,LAB,WS_TABSTOP|OWNER,286,318,316,31);
+},GUEST=>{        let folder=std::env::var_os("USERPROFILE").map(PathBuf::from).map(|p|p.join("Desktop").to_string_lossy().into_owned()).unwrap_or_default();
+        add("EDIT",&folder,G_FOLDER,GUEST,WS_TABSTOP|WS_BORDER,286,211,682,35);
+        add("BUTTON","",G_START,GUEST,WS_TABSTOP|OWNER,286,252,220,36);
+        add("BUTTON","",G_STOP,GUEST,WS_TABSTOP|OWNER,516,252,220,36);
+        add("BUTTON","",G_SAVE,GUEST,WS_TABSTOP|OWNER,746,252,222,36);
+        add("BUTTON","Auto-off (guest only)",G_AUTO,GUEST,WS_TABSTOP|3,286,294,682,24);
+        add("STATIC","Files / 5s",313,GUEST,0,286,320,130,27);add("EDIT","100",G_FILE_LIMIT,GUEST,WS_TABSTOP|WS_BORDER|0x2000,420,318,85,28);
+        add("STATIC","ACL / 5s",314,GUEST,0,520,320,130,27);add("EDIT","20",G_ACL_LIMIT,GUEST,WS_TABSTOP|WS_BORDER|0x2000,653,318,85,28);
+},SETTINGS=>{        add("BUTTON","Русский",LANG_RU,SETTINGS,WS_TABSTOP|OWNER,286,238,209,42);
         add("BUTTON","Українська",LANG_UK,SETTINGS,WS_TABSTOP|OWNER,505,238,209,42);
         add("BUTTON","English",LANG_EN,SETTINGS,WS_TABSTOP|OWNER,724,238,209,42);
         add("BUTTON","",GLASS,SETTINGS,WS_TABSTOP|3,286,288,650,30);
@@ -431,13 +514,29 @@ mod win {
         add("BUTTON","",HOVER,SETTINGS,WS_TABSTOP|3,610,409,345,32);
         add("BUTTON","",WINTER,SETTINGS,WS_TABSTOP|3,286,449,315,32);
         add("BUTTON","",SNOW,SETTINGS,WS_TABSTOP|3,610,449,345,32);
-        add("BUTTON","",PREVIEW,SETTINGS,OWNER,286,500,650,65);EnableWindow(get(PREVIEW),0);
-        add("BUTTON","F11",FULL,ALL|GUEST,WS_TABSTOP|OWNER,18,608,230,33);
+        add("BUTTON","",PREVIEW,SETTINGS,OWNER,286,485,650,45);EnableWindow(get(PREVIEW),0);
+        add("BUTTON","",REM_WINDOW,SETTINGS,WS_TABSTOP|3,286,536,335,28);add("BUTTON","",REM_SYSTEM,SETTINGS,WS_TABSTOP|3,625,536,330,28);
+        add("BUTTON","",OPEN_DATA,SETTINGS,WS_TABSTOP|OWNER,286,570,218,37);add("BUTTON","",COPY_DIAG,SETTINGS,WS_TABSTOP|OWNER,514,570,218,37);add("BUTTON","GitHub",GITHUB,SETTINGS,WS_TABSTOP|OWNER,742,570,226,37);
+        SendMessageW(get(REM_WINDOW),BM_SETCHECK,(*APP).remember_window as W,0);SendMessageW(get(REM_SYSTEM),BM_SETCHECK,(*APP).remember_system as W,0);
         for (id,on) in [(GLASS,(*APP).glass),(ANIM,(*APP).animated),(HOVER,(*APP).hover_anim),(WINTER,(*APP).winter),(SNOW,(*APP).snow)]{SendMessageW(get(id),BM_SETCHECK,on as W,0);}
-        refresh_memory();update_view();log_status(false);update_snow();
+},TOOLS=>{        add("STATIC","HTTPS URL",315,TOOLS,0,286,209,680,23);add("EDIT","",TOOL_URL,TOOLS,WS_TABSTOP|WS_BORDER,286,234,682,32);
+        add("STATIC","SHA-256",316,TOOLS,0,286,271,680,22);add("EDIT","",TOOL_HASH,TOOLS,WS_TABSTOP|WS_BORDER,286,295,682,32);
+        for (id,x,w) in [(TOOL_VHDX,286,218),(TOOL_WIM,514,218),(TOOL_ESD,742,226)]{add("BUTTON","",id,TOOLS,WS_TABSTOP|OWNER,x,336,w,39);}
+        add("BUTTON","",DBI_SCAN,TOOLS,WS_TABSTOP|OWNER,286,385,330,39);add("BUTTON","",DBI_BUILD,TOOLS,WS_TABSTOP|OWNER,626,385,342,39);
+        add("BUTTON","",CLEAN_BASE,TOOLS,WS_TABSTOP|OWNER,286,434,330,39);
+        add("STATIC","",TOOL_STATUS,TOOLS,0,286,483,682,125);
+},_=>{}
+        }
+        if matches!(group,LAB|GUEST)&&get(LAB_LIST)==0{
+            add("EDIT","",LAB_FILTER,LAB|GUEST,WS_TABSTOP|WS_BORDER,286,353,682,28);
+            add("STATIC","",LAB_STATUS,LAB|GUEST,0,286,386,682,27);
+            add("LISTBOX","",LAB_LIST,LAB|GUEST,WS_TABSTOP|WS_BORDER|WS_VSCROLL|WS_HSCROLL|0x100,286,416,682,210);
+            SendMessageW(get(LAB_LIST),LB_SETHORIZONTALEXTENT,2600,0);log_status(false);
+        }
+        set_busy((*APP).worker.is_some());
     }
     unsafe fn refresh_labels(){
-        for i in 0..6{text(TAB_FIRST+i,name(TAB_FIRST+i));}
+        for i in 0..7{text(TAB_FIRST+i,name(TAB_FIRST+i));}
         for (id,label) in [
             (MEM_REFRESH,tr("Обновить","Оновити","Refresh")),(252,tr("Оперативная память, МБ","Оперативна пам’ять, МБ","Memory, MB")),
             (NET,tr("Интернет","Інтернет","Internet")),(CAM,tr("Камера","Камера","Camera")),(MIC,tr("Микрофон","Мікрофон","Microphone")),(CLIP,tr("Буфер обмена","Буфер обміну","Clipboard")),
@@ -450,6 +549,9 @@ mod win {
             (WALL,tr("Выбрать обои…","Обрати шпалери…","Choose wallpaper…")),(WALL_CLEAR,tr("Стандартные","Стандартні","Default")),(289,tr("Метка диска C:","Мітка диска C:","C: volume label")),
             (254,tr("Версия гостя зависит от хоста; CPU и диск управляются самим Sandbox.","Версія гостя залежить від хоста; CPU та диск керуються Sandbox.","Guest OS matches the host; Sandbox controls CPU and disk.")),
             (281,tr("ОЗУ, МБ","ОЗП, МБ","RAM, MB")),(283,tr("Ёмкость, ГиБ","Ємність, ГіБ","Capacity, GiB")),(284,tr("Бюджет, ГиБ (0=нет)","Бюджет, ГіБ (0=ні)","Host budget, GiB (0=off)")),
+            (HV_CAM,tr("Камера","Камера","Camera")),(HV_MIC,tr("Микрофон","Мікрофон","Microphone")),(HV_CLIP,tr("Файлы / буфер","Файли / буфер","Files / clipboard")),(HV_SWITCHES,tr("Коммутаторы","Комутатори","Switches")),
+            (REM_WINDOW,tr("Запоминать окно","Запам’ятати вікно","Remember window")),(REM_SYSTEM,tr("Запоминать систему","Запам’ятати систему","Remember OS")),(OPEN_DATA,tr("Папка данных","Папка даних","Data folder")),(COPY_DIAG,tr("Копировать диагностику","Копіювати діагностику","Copy diagnostics")),
+            (TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("WIM → VHDX","WIM → VHDX","WIM → VHDX")),(TOOL_ESD,tr("ESD → VHDX","ESD → VHDX","ESD → VHDX")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(CANCEL_WORK,tr("Отменить загрузку / анализ","Скасувати завантаження / аналіз","Cancel download / analysis")),(LAB_COMMAND,tr("Команда для гостя","Команда для гостя","Guest command")),
             (HV_FIXED,tr("Фиксированный VHDX","Фіксований VHDX","Fixed VHDX")),(HV_NET,tr("Интернет","Інтернет","Network")),(HV_RESET,tr("Сброс изменений при следующем запуске","Скидання змін при наступному запуску","Reset session changes on next start")),
             (HV_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(HV_MEDIA,tr("Из ISO/WIM/ESD","З ISO/WIM/ESD","From ISO/WIM/ESD")),(HV_GET,tr("Получить ISO → VHDX","Отримати ISO → VHDX","Get ISO → VHDX")),(HV_READY,tr("Настройка завершена","Налаштування завершено","Setup complete")),
             (HV_RESTORE,tr("Сброс сеанса","Скинути сеанс","Reset session")),(HV_COMPACT,tr("Сжать VHDX","Стиснути VHDX","Compact VHDX")),(HV_STOP,tr("Выключить VM","Вимкнути VM","Shut down VM")),(HV_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(LAB_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(HV_MANAGER,tr("Hyper-V Manager","Hyper-V Manager","Hyper-V Manager")),(HV_REFRESH,tr("Обновить статус","Оновити статус","Refresh status")),
@@ -462,20 +564,23 @@ mod win {
         let mut r=Rect{left:0,top:0,right:0,bottom:0};GetClientRect(h,&mut r);
         let sx=(r.right.max(1) as f64/1000.0).max(0.65);let sy=(r.bottom.max(1) as f64/650.0).max(0.65);
         for c in &(*APP).controls{
+            if GetWindowLongPtrW(c.h,-16)&(WS_VISIBLE as isize)==0{continue;}
             MoveWindow(c.h,(c.x as f64*sx) as i32,(c.y as f64*sy) as i32,(c.w as f64*sx) as i32,(c.height as f64*sy) as i32,1);
         }
         InvalidateRect(h,ptr::null(),0);
     }
     unsafe fn update_view(){
-        let tab=(*APP).tab;let group=if (*APP).guest{GUEST}else if tab==101{NATIVE}else if tab==105{LAB}else if tab==106{SETTINGS}else{HYPER};
+        let tab=(*APP).tab;let group=if (*APP).guest{GUEST}else if tab==101{NATIVE}else if tab==105{LAB}else if tab==106{SETTINGS}else if tab==107{TOOLS}else{HYPER};ensure_group(group);
         refresh_labels();text(TITLE,if group==GUEST{"Malware LAB • Guest observer"}else{name(tab)});
         text(INFO,match group{
             NATIVE=>tr("Настройте память и устройства перед запуском оригинального Sandbox.","Налаштуйте пам’ять і пристрої перед запуском Sandbox.","Configure RAM and device redirection before launching the original Sandbox."),
             SETTINGS=>tr("Язык, стекло и анимации сохраняются. Настоящего размытия нет.","Мова, скло та анімації зберігаються. Справжнього розмиття немає.","Language, glass and animation preferences are saved. No desktop blur."),
             LAB=>tr("Sandbox LAB и защищённый Hyper-V. Настройте выбранную VM слева. Журнал гостя не является гарантией безопасности.","Sandbox LAB і захищений Hyper-V. Спершу налаштуйте вибрану VM.","Sandbox LAB and protected Hyper-V. Configure the selected VM first. Guest logs do not guarantee safety."),
             GUEST=>tr("Выберите папку в госте. Журнал не определяет вирусы. Автоотключение гостя — опционально, возможны пропуски.","Виберіть папку в гості. Журнал не визначає віруси та не вимикає VM. Можливі пропуски.","Choose a guest folder. Notifications do not detect malware. Optional guest-only shutdown is best effort."),
-            _=>tr("Hyper-V: запуск от администратора. Только базовый сеанс (камера, микрофон, буфер отключены). Бюджет — порог, не квота.","Hyper-V: запуск від адміністратора. Лише базовий сеанс. Бюджет — поріг, не квота.","Hyper-V: administrator required. Basic session only, no device redirection. Budget is monitored, not a hard quota."),
+            TOOLS=>tr("Загрузка проверенных образов, Dynamic Base Lab, очистка базы. Цель — последняя выбранная Windows 10/11.","Завантаження перевірених образів, Dynamic Base Lab, очищення бази. Ціль — остання вибрана Windows 10/11.","Verified image downloads, Dynamic Base Lab, base cleanup. Target is the last selected Windows 10/11."),
+            _=>tr("Hyper-V: запуск от администратора. Политики устройств применяются в госте. Бюджет — порог, не квота.","Hyper-V: запуск від адміністратора. Політики пристроїв у гості. Бюджет — поріг, не квота.","Hyper-V: administrator required. Device policies are guest-side. Budget is monitored, not a hard quota."),
         });
+        if matches!(group,TOOLS|LAB){text(TITLE,&format!("{} • {}",name(tab),name((*APP).selected_hv)));}
         for i in LIGHT..=BEAUTIFUL{EnableWindow(get(i),(*APP).glass as i32);}
         text(PREVIEW,&format!("{} • {}",if (*APP).glass{"Liquid Glass"}else{tr("Обычный стиль","Звичайний стиль","Classic")},if (*APP).glass{quality_name((*APP).quality)}else{tr("Выключено","Вимкнено","Off")}));
         for c in &(*APP).controls{ShowWindow(c.h,if c.group&group!=0{5}else{0});InvalidateRect(c.h,ptr::null(),0);}
@@ -483,8 +588,8 @@ mod win {
     }
     unsafe fn select(h:H,id:usize){
         if id==(*APP).tab{return;}
-        (*APP).tab=id;if (102..=104).contains(&id){(*APP).selected_hv=id;text(HV_CAP,if id==102{"40"}else{"64"});text(HV_STATE,"");}
-        (*APP).from=(*APP).marker;(*APP).to=110.0+((id-TAB_FIRST) as f64)*65.0;(*APP).beginning=Instant::now();
+        (*APP).tab=id;if (101..=104).contains(&id){(*APP).last_system=id;}if (102..=104).contains(&id){let prev=(*APP).selected_hv;(*APP).selected_hv=id;if prev!=id{text(HV_CAP,if id==102{"40"}else{"64"});text(HV_STATE,"");}}
+        (*APP).from=(*APP).marker;(*APP).to=108.0+((id-TAB_FIRST) as f64)*60.0;(*APP).beginning=Instant::now();
         if (*APP).animated{SetTimer(h,1,16,0);}else{(*APP).marker=(*APP).to;KillTimer(h,1);}
         update_view();
     }
@@ -494,10 +599,10 @@ mod win {
         let old=[(*APP).bg,(*APP).side,(*APP).edit,(*APP).accent];
         (*APP).bg=CreateSolidBrush(bg);(*APP).side=CreateSolidBrush(side);(*APP).edit=CreateSolidBrush(edit);(*APP).accent=CreateSolidBrush(accent);
         for b in old{if b!=0{DeleteObject(b);}}
-        update_view();update_snow();
+        chrome((*APP).hwnd);update_view();update_snow();
     }
     unsafe fn update_snow(){
-        if !(*APP).guest&&(*APP).winter&&(*APP).snow&&IsIconic((*APP).hwnd)==0{SetTimer((*APP).hwnd,4,50,0);}else{KillTimer((*APP).hwnd,4);}
+        if !(*APP).guest&&(*APP).winter&&(*APP).snow&&IsIconic((*APP).hwnd)==0{SetTimer((*APP).hwnd,4,80,0);}else{KillTimer((*APP).hwnd,4);}
         InvalidateRect((*APP).hwnd,ptr::null(),0);
     }
     unsafe fn toggle_full(h:H){
@@ -555,7 +660,7 @@ mod win {
         }
     }
     unsafe fn draw_button(d:&DrawItem){
-        let id=d.id as usize;let app=&*APP;let sidebar=(101..=106).contains(&id);
+        let id=d.id as usize;let app=&*APP;let sidebar=(101..=107).contains(&id);
         let on=(sidebar&&id==app.tab)||((LIGHT..=BEAUTIFUL).contains(&id)&&id-LIGHT==app.quality&&app.glass)||((LANG_RU..=LANG_EN).contains(&id)&&id-LANG_RU==app.lang);
         let primary=id==GO_NATIVE||id==GO_BACKEND||id==GO_LAB||id==LAB_NATIVE||id==G_START||on;
         let pressed=d.state&1!=0;let disabled=d.state&4!=0&&id!=PREVIEW;
@@ -588,9 +693,9 @@ mod win {
                 let icon_size=(42.0*sx.min(sy)) as i32;
                 if (*APP).icon!=0{DrawIconEx(dc,(22.0*sx) as i32,(27.0*sy) as i32,(*APP).icon,icon_size,icon_size,0,0,3);}
                 if !(*APP).guest{let y=((*APP).marker*sy) as i32;
-                FillRect(dc,&Rect{left:(5.0*sx) as i32,top:y,right:(11.0*sx) as i32,bottom:y+(52.0*sy) as i32},(*APP).accent);}
+                FillRect(dc,&Rect{left:(5.0*sx) as i32,top:y,right:(11.0*sx) as i32,bottom:y+(49.0*sy) as i32},(*APP).accent);}
                 if (*APP).winter&&!(*APP).guest{
-                    for i in 0..24u32{let x=(22+(i*73)%217) as f64*sx;let y=(505+(i*31+(*APP).snow_phase.wrapping_mul(1+i%3))%92) as f64*sy;let z=if i%3==0{3}else{2};
+                    for i in 0..24u32{let x=(22+(i*73)%217) as f64*sx;let y=(530+(i*31+(*APP).snow_phase.wrapping_mul(1+i%3))%67) as f64*sy;let z=if i%3==0{3}else{2};
                         FillRect(dc,&Rect{left:x as i32,top:y as i32,right:x as i32+z,bottom:y as i32+z},(*APP).accent);}
                 }
                 EndPaint(h,&p);0
@@ -602,12 +707,14 @@ mod win {
                 if m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX{(*APP).edit}else if side{(*APP).side}else{(*APP).bg}
             }
             WM_COMMAND=>{
-                let id=w&0xffff;let notification=(w>>16)&0xffff;if notification!=0{return 0;}
+                let id=w&0xffff;let notification=(w>>16)&0xffff;if notification==0x300&&id==LAB_FILTER{filter_log();return 0;}if notification!=0{return 0;}
                 let guest=(*APP).guest;
                 if guest&&!matches!(id,G_START|G_STOP|G_SAVE|G_AUTO|FULL){return 0;}
-                if (101..=106).contains(&id){select(h,id);}
+                if (101..=107).contains(&id){select(h,id);}
                 else if id==FULL{toggle_full(h);}
                 else if id==MEM_REFRESH{refresh_memory();}
+                else if id==REM_WINDOW||id==REM_SYSTEM{if id==REM_WINDOW{(*APP).remember_window=checked(id);let _=store_pref("rust-remember-window.txt",if checked(id){"on"}else{"off"});}else{(*APP).remember_system=checked(id);let _=store_pref("rust-remember-system.txt",if checked(id){"on"}else{"off"});}}
+                else if id==CANCEL_WORK{if (*APP).cancel_enabled{if let Some(c)=(*APP).cancel.as_ref(){c.store(true,Ordering::Relaxed);text(TOOL_STATUS,"Cancellation requested; waiting for safe cleanup…");}}}
                 else if (LANG_RU..=LANG_EN).contains(&id){
                     (*APP).lang=id-LANG_RU;let _=store_pref("language.txt",&(*APP).lang.to_string());refresh_memory();update_view();log_status((*APP).observer.is_some());
                 }else if id==GLASS||(LIGHT..=BEAUTIFUL).contains(&id){
@@ -624,7 +731,11 @@ mod win {
                         WALL=>{if let Some(p)=choose_file_filter(h,false,"Images\0*.jpg;*.jpeg;*.png;*.bmp\0\0"){text(WALL_NAME,&p.file_name().unwrap_or_default().to_string_lossy());(*APP).wallpaper=Some(p);}Ok(())},
                         WALL_CLEAR=>{(*APP).wallpaper=None;text(WALL_NAME,"");Ok(())},
                         GO_NATIVE=>launch_native(h),LAB_NATIVE=>launch_lab(h),LAB_IMPORT=>import_log(h),
-                        GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
+                        GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
+                        OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.1\n{}\nProfiles: {}",input(HOST),hyper::root().map(|p|p.display().to_string()).unwrap_or_default());copy_clip(h,&diag)},
+                        LAB_COMMAND=>copy_clip(h,"WindowsSandboxManager_Rust_v3.1.exe --guest-lab"),
+                        GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
                         G_START=>guest_start(h),G_STOP=>{guest_stop(h);Ok(())},G_SAVE=>{drain_observer();if let Some(path)=choose_file(h,true){lab::save(&path,&(*APP).entries)}else{Ok(())}},_=>Ok(())
                     };
@@ -636,23 +747,29 @@ mod win {
                     1=>{let t=((*APP).beginning.elapsed().as_secs_f64()/0.28).min(1.0);let e=1.0-(1.0-t).powi(3);(*APP).marker=(*APP).from+((*APP).to-(*APP).from)*e;if t>=1.0{KillTimer(h,1);}InvalidateRect(h,ptr::null(),0);}
                     2=>drain_observer(),
                     3=>{let a=get((*APP).hover_id);let b=get((*APP).hover_out);if a!=0{InvalidateRect(a,ptr::null(),0);}if b!=0{InvalidateRect(b,ptr::null(),0);}if (*APP).hover_clock.elapsed().as_millis()>=210{KillTimer(h,3);(*APP).hover_out=0;}}
-                    4=>{(*APP).snow_phase=(*APP).snow_phase.wrapping_add(1);let mut r:Rect=mem::zeroed();GetClientRect(h,&mut r);let s=r.bottom as f64/650.0;let area=Rect{left:0,top:(500.0*s)as i32,right:(r.right as f64*0.266)as i32,bottom:(602.0*s)as i32};InvalidateRect(h,&area,0);}
+                    4=>{(*APP).snow_phase=(*APP).snow_phase.wrapping_add(1);let mut r:Rect=mem::zeroed();GetClientRect(h,&mut r);let s=r.bottom as f64/650.0;let area=Rect{left:0,top:(526.0*s)as i32,right:(r.right as f64*0.266)as i32,bottom:(602.0*s)as i32};InvalidateRect(h,&area,0);}
                     5=>worker_poll(h),6=>budget_poll(h),
                     _=>{}
                 }0
             }
-            WM_CLOSE=>{if (*APP).worker.is_some(){message(h,"Wait for the current VM operation to finish.");return 0;}if (*APP).budget_watch&&MessageBoxW(h,wide("Closing the launcher stops host budget monitoring. Close anyway?").as_ptr(),wide("Windows Sandbox Manager").as_ptr(),0x124)!=6{return 0;}DestroyWindow(h);0}
+            WM_CLOSE=>{if (*APP).worker.is_some(){message(h,"Wait for the current VM operation to finish.");return 0;}if (*APP).budget_watch&&MessageBoxW(h,wide("Closing the launcher stops host budget monitoring. Close anyway?").as_ptr(),wide("Windows Sandbox Manager").as_ptr(),0x124)!=6{return 0;}if !(*APP).guest{if (*APP).remember_system{let _=store_pref("rust-system.txt",&(*APP).last_system.to_string());}if (*APP).remember_window{let mut wp:Placement=mem::zeroed();wp.length=mem::size_of::<Placement>()as u32;if GetWindowPlacement(h,&mut wp)!=0{if (*APP).full{if let Some(saved)=(*APP).placement.as_ref(){wp.normal=saved.normal;wp.show=saved.show;}}let _=store_pref("rust-window.txt",&format!("{}:{}:{}",wp.normal.right-wp.normal.left,wp.normal.bottom-wp.normal.top,if wp.show==3{1}else{0}));}}}DestroyWindow(h);0}
             WM_DESTROY=>{for i in 1..=6{KillTimer(h,i);}PostQuitMessage(0);0}
             _=>DefWindowProcW(h,m,w,l)
         }
     }
-    pub unsafe fn run(guest:bool){
+    pub unsafe fn run(guest:bool,smoke:bool){
+        let start=Instant::now();
         let instance=GetModuleHandleW(ptr::null());
         let class=wide("WSMRustNativeWindow");
         let icon=LoadIconW(instance,1 as *const u16);
         let wc=WndClass{style:3,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance,icon,cursor:LoadCursorW(0,32512 as *const u16),background:0,menu:ptr::null(),class:class.as_ptr()};
         if RegisterClassW(&wc)==0{message(0,"Не удалось зарегистрировать окно Win32.");return;}
-        let h=CreateWindowExW(0,class.as_ptr(),wide("Windows Sandbox Manager 3.0 • Rust").as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,1020,690,0,0,instance,ptr::null_mut());
+        let remember_window=flag("rust-remember-window.txt",true);let remember_system=flag("rust-remember-system.txt",false);
+        let mut window=(1020,690,1);if remember_window&&!guest{if let Some(p)=pref("rust-window.txt"){let v:Vec<_>=p.split(':').filter_map(|x|x.parse::<i32>().ok()).collect();if v.len()==3{window=(v[0].clamp(900,GetSystemMetrics(0).max(900)),v[1].clamp(650,GetSystemMetrics(1).max(650)),if v[2]==1{3}else{1});}}}
+        let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
+        let hv=if tab==101{102}else{tab};
+        let position=108.0+((tab-101) as f64)*60.0;
+        let h=CreateWindowExW(0,class.as_ptr(),wide("Windows Sandbox Manager 3.1 • Rust").as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -661,8 +778,14 @@ mod win {
         let lang=pref("language.txt").and_then(|s|s.parse().ok()).filter(|v:&usize|*v<=2).unwrap_or(0);
         let winter=pref("theme.txt").map(|s|s!="dark").unwrap_or(true);let snow=flag("snow-animation.txt",true);let hover_anim=flag("hover-animation.txt",true);
         let (bg,side,edit,accent)=palette(winter);
-        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab:101,selected_hv:102,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:110.0,from:110.0,to:110.0,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover_id:0,hover_out:0,hover_clock:Instant::now(),wallpaper:None,guest,entries:Vec::new(),log_limited:false,worker:None,budget_watch:false,auto_guest:false,guest_tripped:false,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
-        initialise();ShowWindow(h,1);UpdateWindow(h);
+        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab,selected_hv:hv,last_system:tab,built:0,remember_window,remember_system,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:position,from:position,to:position,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover_id:0,hover_out:0,hover_clock:Instant::now(),wallpaper:None,guest,entries:Vec::new(),log_limited:false,worker:None,monitor:None,cancel:None,cancel_enabled:false,budget_watch:false,auto_guest:false,guest_tripped:false,file_limit:100,acl_limit:20,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
+        initialise();chrome(h);ShowWindow(h,window.2);UpdateWindow(h);
+        if smoke{let n=(&(*APP).controls).len();let elapsed=start.elapsed().as_millis();let cold=(*APP).built==NATIVE&&n<=32;
+            for id in 101..=107{select(h,id);}let warm=(&(*APP).controls).len();
+            for id in 101..=107{select(h,id);}let ok=cold&&(&(*APP).controls).len()==warm;
+            let _=fs::write(std::env::temp_dir().join("wsm-rust-ui-test.txt"),format!("Cold UI: {n} controls, {elapsed} ms; all tabs: {warm} controls; no duplicate controls: {ok}"));
+            DestroyWindow(h);std::process::exit(if ok{0}else{1});}
+        if !guest&&hyper::root().map(|p|p.is_dir()).unwrap_or(false){(*APP).budget_watch=true;SetTimer(h,6,4000,0);}
         let mut msg:Msg=mem::zeroed();
         while GetMessageW(&mut msg,0,0,0)>0{if msg.message==0x100&&(msg.wparam==0x7a||(msg.wparam==0x1b&&(*APP).full)){toggle_full(h);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}
         let app=Box::from_raw(APP);APP=ptr::null_mut();
@@ -670,6 +793,6 @@ mod win {
     }
 }
 #[cfg(windows)]
-fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !lab::self_test()||!media::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test()};
+fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !lab::self_test()||!media::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
     if let Err(e)=&result{let _=std::fs::write(std::env::temp_dir().join("wsm-rust-self-test.txt"),e);}
-    std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"));}}
+    std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"),args.iter().any(|a|a=="--ui-smoke-test"));}}

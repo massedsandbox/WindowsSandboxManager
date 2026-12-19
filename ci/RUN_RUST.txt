@@ -1,26 +1,25 @@
-Windows Sandbox Manager 3.0 Rust — independent preview
+Windows Sandbox Manager 3.1 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 For Hyper-V operations run as administrator. Enable required Windows features.
-Original Sandbox uses the host Windows version. Hyper-V profiles use a new
-separate store in LOCALAPPDATA\WindowsSandboxManagerRust\VMs. C# profiles are
-untouched; you may import a standalone, powered-off VHDX. Never import a disk
-in use by another VM. For Windows 11 enable virtual TPM in Hyper-V Manager.
-Rust Hyper-V uses Basic Session only: disable Allow enhanced session mode in
-Hyper-V host settings yourself. Camera, clipboard and microphone redirection
-are not offered in native Hyper-V. There is no absolute malware safety.
-Native operations: image deployment with DISM, import, Microsoft download,
-capacity and monitored host budget, network switch selection by exact name,
-checkpoint reset, compaction, emergency off, protected Hyper-V LAB.
-Image download links for old editions may no longer work. For media with
-multiple eligible editions, choose a single-edition ISO/WIM/ESD. New VM first
-boot requires OOBE. Use Setup complete after safely turning the VM off.
-Host budget is NOT a hard quota; monitoring works while launcher is open
-after start and is best effort. The guest auto-off observer is optional and
-can be bypassed by malware. Do not run suspicious programs on the host.
-Protected LAB requires a ready, standalone, dynamic own VHDX. Isolation checks
-may refuse to launch; do not bypass. Native Sandbox LAB logs are guest-local. Original Sandbox wallpaper and C: volume label can be set via a guest-only read-only staging folder. Pictures are copied as-is (metadata is not removed).
-Failed VM preparation leaves files/logs for manual inspection, never removes
-unverified VM files. Existing C# edition remains available separately.
-Dynamic Base Lab experiment, true Acrylic, 
-guest redirection toggles, image edition picker and some settings are not
-yet ported. Full Hyper-V runtime tests are not performed in CI.
+Original Sandbox uses the host Windows version. Hyper-V profiles use a separate
+store in LOCALAPPDATA\WindowsSandboxManagerRust\VMs. C# profiles are untouched.
+For Windows 11 enable virtual TPM in Hyper-V Manager if required.
+Normal Hyper-V mode supports device redirection policies applied to the owned
+offline guest. Enhanced Session and supported guest settings may be required.
+Protected LAB requires Basic Session, a ready standalone dynamic VHDX, network
+and redirections disabled. No absolute malware safety. Do not bypass checks.
+Native image edition picker, DISM deployment, verified HTTPS image downloads,
+capacity and monitored budget, network selection, checkpoint reset, compaction,
+optional offline component cleanup, emergency power off, protected LAB.
+Historical Microsoft download links may no longer work. Custom downloads require
+a trusted publisher's SHA-256. New VM first boot requires OOBE. Mark Setup complete
+only after safely turning the VM off. Failed preparation leaves files and logs.
+Host budget is not a hard quota; monitor runs only while launcher is open.
+Optional guest observer reacts to configured file/ACL thresholds best effort;
+malware can interfere with it. Native Sandbox LAB logs are guest-local.
+Dynamic Base Lab is an experimental compressed/deduplicated file store, capped
+at 3 GiB, not a bootable Windows image. Old C# DBI format is incompatible.
+Original Sandbox wallpaper is copied as-is; guest-only read-only staging.
+Liquid Glass uses native Win32 appearance and supported DWM settings, not real
+optical refraction. Language coverage includes English operational diagnostics.
+Full Hyper-V runtime and physical host performance are not verified by CI.
