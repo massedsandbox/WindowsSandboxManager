@@ -1,0 +1,67 @@
+name: Build Windows Sandbox Manager
+
+on:
+  push:
+    paths:
+      - 'CSharp/**'
+      - 'Rust/**'
+      - 'ci/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile C#
+        shell: cmd
+        run: call ci\build-csharp.cmd
+      - name: Check C# executable and print SHA256
+        shell: pwsh
+        run: |
+          $paths = @('out/CSharp/WindowsSandboxManager.exe')
+          foreach ($path in $paths) {
+            if (!(Test-Path -LiteralPath $path)) { throw "Missing executable: $path" }
+            $data = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path)
+            if ($data.Length -lt 256 -or $data[0] -ne 77 -or $data[1] -ne 90) { throw "Invalid PE header: $path" }
+            $pe = [BitConverter]::ToInt32($data, 60)
+            if ($pe -lt 64 -or $pe -gt ($data.Length-6) -or [BitConverter]::ToUInt32($data, $pe) -ne 17744 -or [BitConverter]::ToUInt16($data, $pe+4) -ne 34404) { throw "Not an x64 PE: $path" }
+            Get-FileHash -LiteralPath $path -Algorithm SHA256
+          }
+      - name: Upload C# executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: WindowsSandboxManager-CSharp-v2.18
+          path: out/CSharp/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Compile Rust and package companion
+        shell: cmd
+        run: call ci\build-rust.cmd
+      - name: Check Rust and companion executables
+        shell: pwsh
+        run: |
+          $paths = @('out/Rust/WindowsSandboxManagerRust.exe', 'out/Rust/backend/WindowsSandboxManager.exe')
+          foreach ($path in $paths) {
+            if (!(Test-Path -LiteralPath $path)) { throw "Missing executable: $path" }
+            $data = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path)
+            if ($data.Length -lt 256 -or $data[0] -ne 77 -or $data[1] -ne 90) { throw "Invalid PE header: $path" }
+            $pe = [BitConverter]::ToInt32($data, 60)
+            if ($pe -lt 64 -or $pe -gt ($data.Length-6) -or [BitConverter]::ToUInt32($data, $pe) -ne 17744 -or [BitConverter]::ToUInt16($data, $pe+4) -ne 34404) { throw "Not an x64 PE: $path" }
+            Get-FileHash -LiteralPath $path -Algorithm SHA256
+          }
+      - name: Upload Rust and companion executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: WindowsSandboxManager-Rust-v2.15-with-CSharp-v2.18
+          path: out/Rust/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,8 @@
+Windows Sandbox Manager
+Native Rust launcher v2.15, companion C# backend v2.18.
+
+Extract the whole artifact before launching WindowsSandboxManagerRust.exe.
+Keep the backend directory beside the Rust EXE. Original Sandbox starts
+directly, while Hyper-V and Malware LAB use the companion executable.
+No Rust, C# compiler, Visual Studio or PowerShell is needed on the user's PC.
+Windows Sandbox / Hyper-V must be enabled as appropriate. No ISO/VHDX included.
