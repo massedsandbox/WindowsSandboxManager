@@ -1,0 +1,29 @@
+name: Publish Rust 3.1.4 hotfix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.1.4.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50553955340 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.1.4.exe
+          echo 'fe59e72f6b5941e0d4905d76aa6b01fad5ad0cf540f095677a72ed8bb4429672  WindowsSandboxManager_Rust_v3.1.4.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.1.4 WindowsSandboxManager_Rust_v3.1.4.exe --target 2ab284790dd327a61f4d12b5a257f1a38d9f7b6f --title "Windows Sandbox Manager — Rust 3.1.4" --prerelease --notes "New default Malware LAB uses Windows native guest-only filesystem auditing and opens Event Viewer after successful setup. It configures a 64 MiB rolling Security log, adds Windows logs and Resource Monitor launch buttons, and supports bounded manual XML and TSV imports. No unsigned observer or mapped folders by default; optional EXE staging is read-only and requires manual guest launch under existing Smart App Control. No live host log feed or security-policy bypass. Windows CI compilation, config, XML parser and UI tests passed; actual Sandbox audit setup still needs testing. C# 2.18 remains available in v3.1."
+          gh api "repos/$GH_REPO/releases/tags/v3.1.4" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
