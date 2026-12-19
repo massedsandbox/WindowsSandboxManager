@@ -1,6 +1,6 @@
 // Windows Sandbox CLI bridge. Resolve the installed Microsoft package instead
 // of searching PATH or executing a user-controlled alias. No host write shares.
-use std::{ffi::OsString,fs,io,os::windows::{ffi::OsStringExt,process::CommandExt},path::{Path,PathBuf},process::{Command,Stdio},ptr,time::{Instant,Duration},thread};
+use std::{ffi::OsString,os::windows::{ffi::OsStringExt,process::CommandExt},path::{Path,PathBuf},process::{Command,Stdio},ptr,time::{Instant,Duration},thread};
 const FAMILY:&str="MicrosoftWindows.WindowsSandbox_cw5n1h2txyewy";
 #[link(name="kernel32")] extern "system"{
  fn GetPackagesByPackageFamily(family:*const u16,count:*mut u32,names:*mut *mut u16,length:*mut u32,buffer:*mut u16)->i32;
@@ -53,36 +53,15 @@ fn running_id(output:&str)->Result<String,String>{
  }
  match ids.len(){1=>Ok(ids.remove(0)),0=>Err("No supported running Sandbox session found by wsb list. Wait for the guest desktop or use Start Sandbox LAB.".into()),_=>Err("Multiple Sandbox sessions found. Close unrelated sessions yourself or use the intended session manually.".into())}
 }
-pub fn attach(share:&Path,guest_folder:&str)->Result<(),String>{
- let exe=cli().ok_or("Windows Sandbox CLI unavailable. Start a new Sandbox LAB; if already in LAB, open C:\\WSMObserver\\StartObserver.cmd inside the guest.")?;
+pub fn open_windows_tool(disk:bool)->Result<(),String>{
+ let target=if disk{crate::native_audit::RESOURCE_MONITOR}else{crate::native_audit::EVENT_VIEWER};
+ let manual=if disk{"resmon.exe"}else{"eventvwr.msc"};
+ let exe=cli().ok_or_else(||format!("Windows Sandbox CLI unavailable. Open {manual} using Win+R INSIDE Sandbox."))?;
  let id=running_id(&call(&exe,&["list"],12)?)?;
- let host=share.to_str().ok_or("Invalid observer path")?;
- // --allow-write is deliberately NEVER passed. Only the dedicated helper
- // directory is shared; no user folders, no outputs and no host telemetry.
- call(&exe,&["share","--id",&id,"--host-path",host,"--sandbox-path",guest_folder],12)?;
- let boot=format!("{guest_folder}\\Bootstrap.exe");
- call(&exe,&["exec","--id",&id,"--command",&boot,"--run-as","ExistingLogin"],20).map_err(|e|format!("{e}\nInside the guest open {guest_folder}\\StartObserver.cmd manually."))?;
- Ok(())
-}
-pub fn is_bootstrap(path:&Path)->bool{
- if !path.file_name().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("Bootstrap.exe")).unwrap_or(false){return false}
- let Some(parent)=path.parent() else{return false};
- let Some(name)=parent.file_name().and_then(|s|s.to_str()) else{return false};
- let Some(tail)=name.strip_prefix("WSMObserverAttach") else{return false};
- !tail.is_empty()&&tail.len()<=40&&tail.bytes().all(|b|b.is_ascii_digit())&&parent.parent().map(|p|p==Path::new(r"C:\")).unwrap_or(false)
-}
-pub fn bootstrap()->io::Result<()>{
- if !std::env::var("USERNAME").map(|s|s.eq_ignore_ascii_case("WDAGUtilityAccount")).unwrap_or(false){return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Sandbox account required"))}
- let exe=std::env::current_exe()?;
- if !is_bootstrap(&exe){return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Sandbox observer staging required"))}
- let local=PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"LOCALAPPDATA"))?).join("WSM-LAB");
- fs::create_dir_all(&local)?;
- let target=local.join("Observer.exe");
- if !target.exists(){fs::copy(&exe,&target)?;}
- Command::new(&target).arg("--guest-lab").spawn()?;
+ call(&exe,&["exec","--id",&id,"--command",target,"--run-as","ExistingLogin"],12).map_err(|e|format!("{e}\nThe tool may already be open. If not, open {manual} using Win+R inside Sandbox."))?;
  Ok(())
 }
 pub fn self_test()->bool{
  let a="12345678-1234-1234-1234-1234567890AB";let b="22345678-1234-1234-1234-1234567890AB";
- running_id(&format!("{a} Running\n{b} Stopped")).ok().as_deref()==Some(a)&&running_id(&format!("{a} Running\n{b} Running")).is_err()&&running_id(&format!("{a} Stopped")).is_err()&&is_bootstrap(Path::new(r"C:\WSMObserverAttach123\Bootstrap.exe"))&&!is_bootstrap(Path::new(r"C:\Users\Bootstrap.exe"))
+ running_id(&format!("{a} Running\n{b} Stopped")).ok().as_deref()==Some(a)&&running_id(&format!("{a} Running\n{b} Running")).is_err()&&running_id(&format!("{a} Stopped")).is_err()
 }

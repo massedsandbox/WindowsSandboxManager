@@ -1,4 +1,4 @@
-Windows Sandbox Manager 3.1.3 Rust — standalone Win32 application
+Windows Sandbox Manager 3.1.4 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 For Hyper-V operations run as administrator. Enable required Windows features.
 Original Sandbox uses the host Windows version. Hyper-V profiles use a separate
@@ -29,8 +29,14 @@ For protected Hyper-V this uses the disposable checkpoint only. Native Sandbox
 process detection is independent from Hyper-V and refreshes every 10 seconds.
 Guest logs remain guest-local; the rolling log retains up to 5000 entries.
 
-Open guest logs: Windows 11 24H2+ with the installed Sandbox CLI may attach a
-read-only observer to one running session; no restart or security policy change.
-If CLI is unavailable, start a new Sandbox LAB or open the existing guest
-C:\WSMObserver\StartObserver.cmd. Logs stay inside the guest; save TSV before
-closing and import only a safely transferred log. No write mapping or live export.
+Default Sandbox LAB uses Windows' own guest-only file auditing (auditpol):
+success write/delete/ACL access auditing and a 64 MiB rolling Security log.
+No Observer EXE, no mapped folders by default, no Smart App Control changes.
+Read-only optional EXE staging requires manual guest launch under existing policy.
+Event Viewer opens on successful audit setup; the setup console shows any error.
+Filter Security on events 4663, 4670, 4660. Resource Monitor may show disk activity.
+Open guest tools on supported Windows Sandbox CLI versions, or use Win+R in guest.
+Export up to 3000 matching events to plain XML with the in-app audit instructions.
+Import XML or TSV only after a separately safe manual transfer; no live transfer.
+Events are best effort and can omit operations; deleted-object 4660 has no filename.
+Legacy Observer EXE remains optional; code-integrity policy may block unsigned code.

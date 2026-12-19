@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.1.3 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.1.4 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -15,11 +15,12 @@ mod lab;
 #[cfg(windows)] mod crypto;
 #[cfg(windows)] mod dbi;
 #[cfg(windows)] mod sandbox;
+#[cfg(windows)] mod native_audit;
 #[cfg(windows)]
 mod win {
     use std::{fs, io, mem, os::windows::ffi::{OsStrExt,OsStringExt}, os::windows::fs::MetadataExt, ffi::OsString, path::{Path, PathBuf}, ptr, time::{Instant,SystemTime,UNIX_EPOCH},sync::{Arc,atomic::{AtomicBool,Ordering}}};
     use crate::lab::{self, Entry, Observer};
-    use crate::{hyper::{self,Hv,Profile,GB},media,download,wmi,appearance,dbi,sandbox};
+    use crate::{hyper::{self,Hv,Profile,GB},media,download,wmi,appearance,dbi,sandbox,native_audit};
     use std::sync::mpsc::{self,Receiver,SyncSender};
     use std::collections::HashMap;
 
@@ -44,7 +45,7 @@ mod win {
     const WALL:usize=285;const WALL_CLEAR:usize=286;const VOL_LABEL:usize=287;const WALL_NAME:usize=288;const HV_RAM:usize=278;const HV_NET:usize=279;const HV_REFRESH:usize=280;
     const HV_CAM:usize=290;const HV_MIC:usize=291;const HV_CLIP:usize=292;const HV_SWITCHES:usize=293;
     const TOOL_URL:usize=294;const TOOL_HASH:usize=295;const TOOL_VHDX:usize=296;const TOOL_WIM:usize=297;const TOOL_ESD:usize=298;const DBI_SCAN:usize=299;const DBI_BUILD:usize=300;const TOOL_STATUS:usize=301;const CANCEL_WORK:usize=302;const CLEAN_BASE:usize=303;const OPEN_DATA:usize=304;const COPY_DIAG:usize=305;const REM_WINDOW:usize=306;const REM_SYSTEM:usize=307;const GITHUB:usize=308;const LAB_FILTER:usize=309;const LAB_COMMAND:usize=310;const G_FILE_LIMIT:usize=311;const G_ACL_LIMIT:usize=312;
-    const LAB_VM_STATUS:usize=317;const LAB_RUN_APP:usize=318;const G_APP:usize=319;const LAB_OPEN_LOGS:usize=320;
+    const LAB_VM_STATUS:usize=317;const LAB_RUN_APP:usize=318;const G_APP:usize=319;const LAB_OPEN_LOGS:usize=320;const LAB_DISK:usize=321;const LAB_LEGACY:usize=322;
     const WM_CTLCOLORLISTBOX:u32=0x134;const LB_ADDSTRING:u32=0x180;const LB_RESETCONTENT:u32=0x184;const LB_SETHORIZONTALEXTENT:u32=0x194;
     const WS_VSCROLL:u32=0x00200000;const WS_HSCROLL:u32=0x00100000;
 
@@ -286,7 +287,40 @@ mod win {
         let file=if (*APP).wallpaper.is_some()||!label.is_empty(){appearance::prepare(&dir,config,(*APP).wallpaper.as_deref(),label).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?}else{let file=dir.join("RustOriginalSandbox.wsb");fs::write(&file,config)?;file};
         launch(h,&file,"")
     }
+    unsafe fn launch_windows_audit(h:H,app:Option<PathBuf>)->io::Result<()>{
+        ensure_group(NATIVE);sandbox_available()?;
+        if sandbox_running()==Some(true){
+            message(h,tr("Закройте текущую Sandbox сами, сохранив нужные данные, затем запустите новый LAB. Для просмотра уже открытой используйте «Журналы Windows».","Закрийте поточну Sandbox самостійно, зберігши потрібні дані, і запустіть нову LAB. Для поточної використайте «Журнали Windows».","Close the existing Sandbox yourself after saving needed data. Use Windows logs to open the current guest."));return Ok(())
+        }
+        let ram=match ram_limit(h)?{Some(r)=>r,None=>return Ok(())};
+        let notice=tr("Новый изолированный LAB включит штатный аудит записи, удаления и прав файлов ТОЛЬКО в госте. Журнал Security ограничен 64 МиБ с перезаписью старых событий. Аудит может создать много записей. Сеть, камера, микрофон, vGPU и буфер обмена выключены; Smart App Control не меняется. Логи остаются в госте. Продолжить?","Нова ізольована LAB увімкне штатний аудит запису, видалення та прав файлів ЛИШЕ у гості. Журнал Security обмежено 64 МіБ із перезаписом старих подій. Аудит може створити багато записів. Мережу, камеру, мікрофон, vGPU та буфер вимкнено; Smart App Control не змінюється. Журнали залишаються у гості. Продовжити?","New isolated LAB enables built-in write, deletion and permission auditing ONLY inside the guest. Security log capped at 64 MiB, overwriting old events. Auditing can generate many records. Networking, camera, mic, vGPU and clipboard stay disabled. Smart App Control unchanged. Logs remain in the guest. Continue?");
+        if MessageBoxW(h,wide(notice).as_ptr(),wide("Windows audit • Malware LAB").as_ptr(),0x124)!=6{return Ok(())}
+        if let Some(src)=app.as_ref(){
+            let msg=format!("{}\n{}",tr("Только выбранный EXE будет доступен для чтения в C:\\WSMApp. Запускайте его вручную в госте после запуска аудита. Защита Windows может отказать в запуске. Продолжить?","Лише обраний EXE буде доступний для читання в C:\\WSMApp. Запускайте його вручну у гості після початку аудиту. Захист Windows може заблокувати запуск. Продовжити?","Only the selected EXE is mapped read-only to C:\\WSMApp. Run it manually inside the guest after auditing starts. Windows may block it. Continue?"),src.display());
+            if MessageBoxW(h,wide(&msg).as_ptr(),wide("Guest application").as_ptr(),0x124)!=6{return Ok(())}
+        }
+        let root=prefs_dir()?.join("RustLab");fs::create_dir_all(&root)?;
+        hyper::safe_dir(&root).map_err(|e|io::Error::new(io::ErrorKind::InvalidInput,e))?;
+        let id=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let dir=root.join(format!("audit-{}-{id}",std::process::id()));fs::create_dir(&dir)?;
+        let share=if let Some(src)=app{
+            let m=hyper::safe_file(&src).map_err(|e|io::Error::new(io::ErrorKind::InvalidInput,e))?;
+            if !exe_path(&src)||m.len()==0||m.len()>512*1024*1024{return Err(io::Error::new(io::ErrorKind::InvalidInput,"Select a standalone EXE up to 512 MiB"))}
+            let p=dir.join("app");fs::create_dir(&p)?;fs::copy(src,p.join("Selected.exe"))?;Some(p)
+        }else{None};
+        let file=dir.join("WindowsAuditLab.wsb");fs::write(&file,native_audit::config(ram,share.as_deref()))?;
+        launch(h,&file,"")?;lab_status_poll();text(LAB_STATUS,tr("Запрошен новый LAB • проверьте результат настройки аудита внутри гостя","Запитано нову LAB • перевірте аудит у гості","New LAB requested • verify audit setup inside guest"));Ok(())
+    }
+    unsafe fn audit_help(h:H)->io::Result<()>{
+        let commands=native_audit::audit_commands().join("\r\n");
+        let msg=format!("{}\n\n{}\n\n{}",tr("Внутри Sandbox: Windows Logs → Security → Filter Current Log → 4663,4670,4660. Нажимайте F5 для обновления. 4663 содержит путь и процесс; 4670 — изменение прав; 4660 — удаление без имени объекта. Не все файловые операции записываются.","У Sandbox: Windows Logs → Security → Filter Current Log → 4663,4670,4660. F5 для оновлення. 4663 містить шлях та процес; 4670 — зміну прав; 4660 — видалення без імені об'єкта. Не всі дії записуються.","Inside Sandbox: Windows Logs → Security → Filter Current Log → 4663,4670,4660. F5 refreshes. 4663 contains path and process; 4670 permission changes; 4660 deletion without object name. Not every operation is audited."),
+            tr("Если автозапуск не настроил аудит, проверьте вывод консоли. В новой одноразовой LAB команды можно выполнить ВНУТРИ гостя в CMD от администратора:","Якщо автозапуск не налаштував аудит, перевірте консоль. У новій одноразовій LAB команди виконуйте ЛИШЕ усередині гостя у CMD адміністратора:","If automatic setup failed, inspect its console. In a new disposable LAB only, run these in an elevated CMD INSIDE the guest:"),commands);
+        message(h,&msg);
+        let offer=format!("{}\n\n{}\n\n{}",tr("Экспорт до 3000 событий в XML из CMD внутри гостя:","Експорт до 3000 подій у XML з CMD у гості:","Export up to 3000 events from guest CMD to XML:"),native_audit::EXPORT,tr("Сохранение происходит внутри гостя. Импорт XML возможен лишь из отдельно безопасно перенесённого файла. Копировать команду на буфер хоста?","Збереження відбувається у гості. Імпорт XML можливий лише з окремо безпечно перенесеного файла. Копіювати команду в буфер хоста?","File remains in the guest. Import only a separately safely transferred XML. Copy the command to the host clipboard?"));
+        if MessageBoxW(h,wide(&offer).as_ptr(),wide("Windows audit • XML").as_ptr(),0x124)==6{copy_clip(h,native_audit::EXPORT)?;}Ok(())
+    }
     unsafe fn launch_lab(h:H,app:Option<PathBuf>)->io::Result<()>{
+        if MessageBoxW(h,wide(tr("Observer EXE — прежний режим. Неподписанный наблюдатель может быть заблокирован Smart App Control. Не меняйте защиту ради запуска; рекомендуются штатные журналы Windows. Продолжить?","Observer EXE — попередній режим. Непідписаний спостерігач може бути заблокований Smart App Control. Не змінюйте захист; рекомендовано журнали Windows. Продовжити?","Observer EXE is the legacy mode. Smart App Control may block unsigned observer code. Do not disable protection; prefer Windows audit. Continue?")).as_ptr(),wide("Malware LAB").as_ptr(),0x124)!=6{return Ok(())}
         ensure_group(NATIVE);sandbox_available()?;
         if sandbox_running()==Some(true)&&MessageBoxW(h,wide(tr("Обнаружен клиент Sandbox. Может потребоваться закрыть текущую сессию. Попробовать новую?","Виявлено клієнт Sandbox. Можливо, потрібно закрити поточний сеанс. Спробувати новий?","A Sandbox client was detected. Windows may require closing the current session. Try a new session?")).as_ptr(),wide("Malware LAB").as_ptr(),0x124)!=6{return Ok(())}
         let ram=match ram_limit(h)?{Some(r)=>r,None=>return Ok(())};
@@ -314,26 +348,24 @@ mod win {
         }
         Ok((dir,share))
     }
-    unsafe fn open_guest_logs(h:H)->io::Result<()>{
+    unsafe fn open_guest_logs(h:H,disk:bool)->io::Result<()>{
         if (*APP).lab_attach_rx.is_some(){return Ok(())}
-        if sandbox_running()==Some(false){return launch_lab(h,None)}
-        if MessageBoxW(h,wide(tr("Открыть наблюдатель в текущей Sandbox? Будет добавлена только папка с наблюдателем для чтения. Текущие настройки изоляции не меняются. Логи остаются в госте.","Відкрити спостерігач у поточній Sandbox? Буде додано лише папку для читання. Налаштування ізоляції не змінюються. Журнали залишаються у гості.","Open the observer in the current Sandbox? Only a read-only observer folder will be added. Existing isolation settings stay unchanged. Logs remain in the guest.")).as_ptr(),wide("Malware LAB").as_ptr(),0x124)!=6{return Ok(())}
-        let (_dir,share)=stage_observer(None)?;
-        fs::copy(share.join("Observer.exe"),share.join("Bootstrap.exe"))?;
-        let token=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let guest=format!(r"C:\WSMObserverAttach{token}");
+        if sandbox_running()==Some(false){
+            message(h,tr("Сначала запустите новый Sandbox LAB с аудитом Windows.","Спочатку запустіть нову Sandbox LAB з аудитом Windows.","Start a new Sandbox LAB with Windows audit first."));return Ok(())
+        }
         let (tx,rx)=mpsc::channel();(*APP).lab_attach_rx=Some(rx);
-        EnableWindow(get(LAB_OPEN_LOGS),0);text(LAB_STATUS,tr("Запуск наблюдателя в госте…","Запуск спостерігача у гості…","Starting guest observer…"));
+        EnableWindow(get(LAB_OPEN_LOGS),0);EnableWindow(get(LAB_DISK),0);
+        text(LAB_STATUS,tr("Открытие штатной программы в госте…","Відкриття штатної програми у гості…","Opening Windows tool in guest…"));
         SetTimer(h,9,200,0);
-        std::thread::spawn(move||{let _=tx.send(sandbox::attach(&share,&guest));});Ok(())
+        std::thread::spawn(move||{let _=tx.send(sandbox::open_windows_tool(disk));});Ok(())
     }
     unsafe fn lab_attach_result(h:H){
         let result=match (*APP).lab_attach_rx.as_ref().map(|rx|rx.try_recv()){
             Some(Ok(res))=>res,Some(Err(mpsc::TryRecvError::Disconnected))=>Err("Observer launch worker stopped".into()),_=>return
         };
-        (*APP).lab_attach_rx=None;KillTimer(h,9);EnableWindow(get(LAB_OPEN_LOGS),1);
+        (*APP).lab_attach_rx=None;KillTimer(h,9);EnableWindow(get(LAB_OPEN_LOGS),1);EnableWindow(get(LAB_DISK),1);
         match result{
-            Ok(())=>text(LAB_STATUS,tr("Запуск передан гостю • сохранение TSV внутри Sandbox","Запуск передано гостю • збереження TSV у Sandbox","Launch sent to guest • save TSV inside Sandbox")),
+            Ok(())=>text(LAB_STATUS,tr("Команда открытия передана гостю • аудит проверяйте в Security","Команду відкриття передано гостю • аудит перевірте у Security","Tool launch sent to guest • check Security audit")),
             Err(e)=>{log_status(false);message(h,&e);}
         }
     }
@@ -401,7 +433,7 @@ mod win {
     fn matches_filter(row:&Entry,filter:&str)->bool{filter.is_empty()||row.display().to_lowercase().contains(filter)}
     unsafe fn filter_log(){let h=get(LAB_LIST);if h==0{return}let filter=input(LAB_FILTER).to_lowercase();SendMessageW(h,0x000b,0,0);SendMessageW(h,LB_RESETCONTENT,0,0);for row in &(*APP).entries{if matches_filter(row,&filter){let d=wide(&row.display());SendMessageW(h,LB_ADDSTRING,0,d.as_ptr() as L);}}SendMessageW(h,0x000b,1,0);InvalidateRect(h,ptr::null(),1);log_status((*APP).observer.is_some());}
     unsafe fn import_log(h:H)->io::Result<()>{
-        if let Some(path)=choose_file(h,false){let rows=lab::load(&path)?;SendMessageW(get(LAB_LIST),LB_RESETCONTENT,0,0);(*APP).entries.clear();(*APP).log_limited=false;for row in rows{log_add(row);}log_status(false);}
+        if let Some(path)=choose_file_filter(h,false,"Audit logs (*.xml;*.tsv)\0*.xml;*.tsv\0Windows XML\0*.xml\0Observer TSV\0*.tsv\0\0"){let rows=if path.extension().and_then(|x|x.to_str()).map(|x|x.eq_ignore_ascii_case("xml")).unwrap_or(false){native_audit::load_xml(&path)?}else{lab::load(&path)?};SendMessageW(get(LAB_LIST),LB_RESETCONTENT,0,0);(*APP).entries.clear();(*APP).log_limited=false;for row in rows{log_add(row);}log_status(false);}
         Ok(())
     }
     unsafe fn log_status(running:bool){
@@ -591,7 +623,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.1.3 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.1.4 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -628,13 +660,8 @@ mod win {
         add("STATIC","",HV_STATE,HYPER,0,286,386,682,34);
         for (id,x,y,w) in [(GO_BACKEND,286,423,330),(HV_STOP,626,423,342),(HV_GET,286,469,218),(HV_IMPORT,514,469,218),(HV_MEDIA,742,469,226),(HV_READY,286,515,218),(HV_RESTORE,514,515,218),(HV_COMPACT,742,515,226),(HV_EMERGENCY,286,561,218),(HV_MANAGER,514,561,218),(HV_REFRESH,742,561,226)]{add("BUTTON","",id,HYPER,WS_TABSTOP|OWNER,x,y,w,40);}
 
-},LAB=>{        add("BUTTON","",LAB_NATIVE,LAB,WS_TABSTOP|OWNER,286,221,316,42);
-        add("BUTTON","",GO_LAB,LAB,WS_TABSTOP|OWNER,610,221,358,42);
-        add("BUTTON","",LAB_IMPORT,LAB,WS_TABSTOP|OWNER,286,270,316,42);
-        add("BUTTON","",LAB_EMERGENCY,LAB,WS_TABSTOP|OWNER,610,270,358,42);
-        add("BUTTON","",LAB_COMMAND,LAB,WS_TABSTOP|OWNER,286,318,207,31);
-        add("BUTTON","",LAB_RUN_APP,LAB,WS_TABSTOP|OWNER,502,318,226,31);
-        add("BUTTON","",LAB_OPEN_LOGS,LAB,WS_TABSTOP|OWNER,737,318,231,31);
+},LAB=>{
+        for (id,x,y,w) in [(LAB_NATIVE,286,211,330),(GO_LAB,626,211,342),(LAB_OPEN_LOGS,286,246,218),(LAB_DISK,514,246,218),(LAB_COMMAND,742,246,226),(LAB_IMPORT,286,281,218),(LAB_LEGACY,514,281,218),(LAB_RUN_APP,742,281,226),(LAB_EMERGENCY,286,316,682)]{add("BUTTON","",id,LAB,WS_TABSTOP|OWNER,x,y,w,31);}
         add("STATIC","",LAB_VM_STATUS,LAB,0,286,352,682,29);
 },GUEST=>{        let folder=std::env::var_os("USERPROFILE").map(PathBuf::from).map(|p|p.join("Desktop").to_string_lossy().into_owned()).unwrap_or_default();
         add("EDIT",&folder,G_FOLDER,GUEST,WS_TABSTOP|WS_BORDER,286,211,682,35);
@@ -682,7 +709,7 @@ mod win {
             (MEM_REFRESH,tr("Обновить","Оновити","Refresh")),(252,tr("Оперативная память, МБ","Оперативна пам’ять, МБ","Memory, MB")),
             (NET,tr("Интернет","Інтернет","Internet")),(CAM,tr("Камера","Камера","Camera")),(MIC,tr("Микрофон","Мікрофон","Microphone")),(CLIP,tr("Буфер обмена","Буфер обміну","Clipboard")),
             (GO_NATIVE,tr("Запустить Windows Sandbox","Запустити Windows Sandbox","Start Windows Sandbox")),(GO_BACKEND,tr("Запуск Hyper-V","Запуск Hyper-V","Start Hyper-V")),
-            (LAB_OPEN_LOGS,tr("Открыть окно логов","Відкрити журнал","Open guest logs")),(LAB_RUN_APP,tr("Запустить EXE в Sandbox","Запустити EXE у Sandbox","Run EXE in Sandbox")),(G_APP,tr("Запустить EXE","Запустити EXE","Run guest EXE")),(LAB_NATIVE,tr("Запустить Sandbox LAB","Запустити Sandbox LAB","Start Sandbox LAB")),(GO_LAB,tr("Защищённый Hyper-V","Захищений Hyper-V","Protected Hyper-V")),(LAB_IMPORT,tr("Импорт журнала TSV","Імпорт журналу TSV","Import TSV log")),
+            (LAB_OPEN_LOGS,tr("Журналы Windows","Журнали Windows","Windows logs")),(LAB_DISK,tr("Дисковая активность","Дискова активність","Disk activity")),(LAB_LEGACY,tr("Observer EXE","Observer EXE","Observer EXE")),(LAB_RUN_APP,tr("EXE в Sandbox","EXE у Sandbox","Stage guest EXE")),(G_APP,tr("Запустить EXE","Запустити EXE","Run guest EXE")),(LAB_NATIVE,tr("Sandbox LAB • аудит Windows","Sandbox LAB • аудит Windows","Sandbox LAB • Windows audit")),(GO_LAB,tr("Защищённый Hyper-V","Захищений Hyper-V","Protected Hyper-V")),(LAB_IMPORT,tr("Импорт XML / TSV","Імпорт XML / TSV","Import XML / TSV")),
             (G_AUTO,tr("Автовыключение гостя при массовых изменениях","Автовимкнення гостя при масових змінах","Guest auto-off on mass changes")),(G_START,tr("Начать наблюдение","Почати спостереження","Start watching")),(G_STOP,tr("Остановить","Зупинити","Stop")),(G_SAVE,tr("Сохранить TSV","Зберегти TSV","Save TSV")),
             (GLASS,tr("Стиль Liquid Glass","Стиль Liquid Glass","Liquid Glass style")),(QUALITY,tr("Качество стекла","Якість скла","Glass quality")),
             (ANIM,tr("Анимации вкладок","Анімації вкладок","Tab animations")),(HOVER,tr("Плавное наведение","Плавне наведення","Hover animations")),
@@ -692,7 +719,7 @@ mod win {
             (281,tr("ОЗУ, МБ","ОЗП, МБ","RAM, MB")),(283,tr("Ёмкость, ГиБ","Ємність, ГіБ","Capacity, GiB")),(284,tr("Бюджет, ГиБ (0=нет)","Бюджет, ГіБ (0=ні)","Host budget, GiB (0=off)")),
             (HV_CAM,tr("Камера","Камера","Camera")),(HV_MIC,tr("Микрофон","Мікрофон","Microphone")),(HV_CLIP,tr("Файлы / буфер","Файли / буфер","Files / clipboard")),(HV_SWITCHES,tr("Коммутаторы","Комутатори","Switches")),
             (REM_WINDOW,tr("Запоминать окно","Запам’ятати вікно","Remember window")),(REM_SYSTEM,tr("Запоминать систему","Запам’ятати систему","Remember OS")),(OPEN_DATA,tr("Папка данных","Папка даних","Data folder")),(COPY_DIAG,tr("Копировать диагностику","Копіювати діагностику","Copy diagnostics")),
-            (TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("WIM → VHDX","WIM → VHDX","WIM → VHDX")),(TOOL_ESD,tr("ESD → VHDX","ESD → VHDX","ESD → VHDX")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(CANCEL_WORK,tr("Отменить загрузку / анализ","Скасувати завантаження / аналіз","Cancel download / analysis")),(LAB_COMMAND,tr("Команда для гостя","Команда для гостя","Guest command")),
+            (TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("WIM → VHDX","WIM → VHDX","WIM → VHDX")),(TOOL_ESD,tr("ESD → VHDX","ESD → VHDX","ESD → VHDX")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(CANCEL_WORK,tr("Отменить загрузку / анализ","Скасувати завантаження / аналіз","Cancel download / analysis")),(LAB_COMMAND,tr("Инструкция аудита","Інструкція аудиту","Audit instructions")),
             (HV_FIXED,tr("Фиксированный VHDX","Фіксований VHDX","Fixed VHDX")),(HV_NET,tr("Интернет","Інтернет","Network")),(HV_RESET,tr("Сброс изменений при следующем запуске","Скидання змін при наступному запуску","Reset session changes on next start")),
             (HV_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(HV_MEDIA,tr("Из ISO/WIM/ESD","З ISO/WIM/ESD","From ISO/WIM/ESD")),(HV_GET,tr("Получить ISO → VHDX","Отримати ISO → VHDX","Get ISO → VHDX")),(HV_READY,tr("Настройка завершена","Налаштування завершено","Setup complete")),
             (HV_RESTORE,tr("Сброс сеанса","Скинути сеанс","Reset session")),(HV_COMPACT,tr("Сжать VHDX","Стиснути VHDX","Compact VHDX")),(HV_STOP,tr("Выключить VM","Вимкнути VM","Shut down VM")),(HV_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(LAB_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(HV_MANAGER,tr("Hyper-V Manager","Hyper-V Manager","Hyper-V Manager")),(HV_REFRESH,tr("Обновить статус","Оновити статус","Refresh status")),
@@ -717,7 +744,7 @@ mod win {
         text(INFO,match group{
             NATIVE=>tr("Настройте память и устройства перед запуском оригинального Sandbox.","Налаштуйте пам’ять і пристрої перед запуском Sandbox.","Configure RAM and device redirection before launching the original Sandbox."),
             SETTINGS=>tr("Язык, стекло и анимации сохраняются. Настоящего размытия нет.","Мова, скло та анімації зберігаються. Справжнього розмиття немає.","Language, glass and animation preferences are saved. No desktop blur."),
-            LAB=>tr("Журналы внутри гостя: сохраните TSV для ручного импорта. Статус VM — каждые 10 секунд.","Журнали у гості: збережіть TSV для ручного імпорту. Стан VM — кожні 10 секунд.","Guest-local logs: save TSV for manual import. VM status refreshes every 10 seconds."),
+            LAB=>tr("Штатный аудит Windows • без Observer EXE, с ручным импортом XML/TSV.","Штатний аудит Windows • без Observer EXE, з ручним імпортом XML/TSV.","Windows audit • no Observer EXE; manual XML/TSV import."),
             GUEST=>tr("Выберите папку в госте. Журнал не определяет вирусы. Автоотключение гостя — опционально, возможны пропуски.","Виберіть папку в гості. Журнал не визначає віруси та не вимикає VM. Можливі пропуски.","Choose a guest folder. Notifications do not detect malware. Optional guest-only shutdown is best effort."),
             TOOLS=>tr("Загрузка проверенных образов, Dynamic Base Lab, очистка базы. Цель — последняя выбранная Windows 10/11.","Завантаження перевірених образів, Dynamic Base Lab, очищення бази. Ціль — остання вибрана Windows 10/11.","Verified image downloads, Dynamic Base Lab, base cleanup. Target is the last selected Windows 10/11."),
             _=>tr("Hyper-V: запуск от администратора. Политики устройств применяются в госте. Бюджет — порог, не квота.","Hyper-V: запуск від адміністратора. Політики пристроїв у гості. Бюджет — поріг, не квота.","Hyper-V: administrator required. Device policies are guest-side. Budget is monitored, not a hard quota."),
@@ -872,11 +899,11 @@ mod win {
                     let result=match id{
                         WALL=>{if let Some(p)=choose_file_filter(h,false,"Images\0*.jpg;*.jpeg;*.png;*.bmp\0\0"){text(WALL_NAME,&p.file_name().unwrap_or_default().to_string_lossy());(*APP).wallpaper=Some(p);}Ok(())},
                         WALL_CLEAR=>{(*APP).wallpaper=None;text(WALL_NAME,"");Ok(())},
-                        GO_NATIVE=>launch_native(h),LAB_NATIVE=>launch_lab(h,None),LAB_OPEN_LOGS=>open_guest_logs(h),LAB_RUN_APP=>{if let Some(p)=choose_file_filter(h,false,"Executable (*.exe)\0*.exe\0\0"){launch_lab(h,Some(p))}else{Ok(())}},G_APP=>guest_launch_app(h,false),LAB_IMPORT=>import_log(h),
+                        GO_NATIVE=>launch_native(h),LAB_NATIVE=>launch_windows_audit(h,None),LAB_OPEN_LOGS=>open_guest_logs(h,false),LAB_DISK=>open_guest_logs(h,true),LAB_LEGACY=>launch_lab(h,None),LAB_RUN_APP=>{if let Some(p)=choose_file_filter(h,false,"Executable (*.exe)\0*.exe\0\0"){launch_windows_audit(h,Some(p))}else{Ok(())}},G_APP=>guest_launch_app(h,false),LAB_IMPORT=>import_log(h),
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.1.3\n{}\nProfiles: {}",input(HOST),hyper::root().map(|p|p.display().to_string()).unwrap_or_default());copy_clip(h,&diag)},
-                        LAB_COMMAND=>copy_clip(h,"WindowsSandboxManager_Rust_v3.1.3.exe --guest-lab"),
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.1.4\n{}\nProfiles: {}",input(HOST),hyper::root().map(|p|p.display().to_string()).unwrap_or_default());copy_clip(h,&diag)},
+                        LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
                         G_START=>guest_start(h),G_STOP=>{guest_stop(h);Ok(())},G_SAVE=>{drain_observer();if let Some(path)=choose_file(h,true){lab::save(&path,&(*APP).entries)}else{Ok(())}},_=>Ok(())
@@ -912,7 +939,7 @@ mod win {
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.1.3 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.1.4 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -942,6 +969,6 @@ mod win {
     }
 }
 #[cfg(windows)]
-fn main(){let args:Vec<_>=std::env::args().collect();if std::env::current_exe().map(|p|sandbox::is_bootstrap(&p)).unwrap_or(false){std::process::exit(if sandbox::bootstrap().is_ok(){0}else{1});}if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!lab::self_test()||!sandbox::self_test()||!media::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
+fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!lab::self_test()||!sandbox::self_test()||!native_audit::self_test()||!media::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
     if let Err(e)=&result{let _=std::fs::write(std::env::temp_dir().join("wsm-rust-self-test.txt"),e);}
     std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"||a=="--guest-lab-auto"||a=="--guest-lab-app"),args.iter().any(|a|a=="--ui-smoke-test"),args.iter().any(|a|a=="--guest-lab-auto"),args.iter().any(|a|a=="--guest-lab-app"));}}
