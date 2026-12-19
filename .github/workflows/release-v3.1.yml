@@ -1,0 +1,54 @@
+name: Publish Windows Sandbox Manager v3.1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.1.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Retrieve the exact tested executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download 50527888576 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          gh run download 50524575326 --name WindowsSandboxManager-CSharp-v2.18 --dir csharp
+          mkdir release
+          cp rust/WindowsSandboxManagerRust.exe release/WindowsSandboxManager_Rust_v3.1.exe
+          cp csharp/WindowsSandboxManager.exe release/WindowsSandboxManager_CSharp_v2.18.exe
+          cd release
+          sha256sum --check <<'CHECKSUMS'
+          0fd5358f138ab1cd128289e776673ce994f6f16e5c39cbbf772dd4eb25a1a977  WindowsSandboxManager_Rust_v3.1.exe
+          e46b141c238165558143d21851e410ac254d3e9b0e7d792dd3bca062c7b08615  WindowsSandboxManager_CSharp_v2.18.exe
+          CHECKSUMS
+      - name: Publish both builds without replacing existing releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## Windows Sandbox Manager
+
+          Two independent Windows x64 executables:
+          - **Rust 3.1** — native Win32, independent of the C# backend, lazy tab initialization.
+          - **C# 2.18** — previous standalone alternative.
+
+          Rust build and automated self-tests passed; real Hyper-V runtime and security isolation require further testing. Dynamic Base Lab is experimental and not a bootable Windows image. Executables are unsigned.
+
+          SHA-256:
+          - Rust: `0fd5358f138ab1cd128289e776673ce994f6f16e5c39cbbf772dd4eb25a1a977`
+          - C#: `e46b141c238165558143d21851e410ac254d3e9b0e7d792dd3bca062c7b08615`
+          NOTES
+          gh release create v3.1 release/WindowsSandboxManager_Rust_v3.1.exe release/WindowsSandboxManager_CSharp_v2.18.exe --target fce11a14d368fe02c180bb25426f6683818a5898 --title "Windows Sandbox Manager 3.1" --notes-file notes.md --prerelease
+          gh api "repos/$GH_REPO/releases/tags/v3.1" --jq '{url: .html_url, prerelease: .prerelease, draft: .draft, assets: [.assets[] | {name, size, digest, browser_download_url}]}'
