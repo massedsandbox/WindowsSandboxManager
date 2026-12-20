@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.9 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.9.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50620574314 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.9.exe
+          echo '5d4e8f508a9507775cc13968c885015100147882a50a901543abb488310b4396  WindowsSandboxManager_Rust_v3.3.0-rc.9.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.9 WindowsSandboxManager_Rust_v3.3.0-rc.9.exe --target df6dce1333e4d2b881f144650e1f07ecb675d62b --title "Windows Sandbox Manager — Rust 3.3.0-rc.9" --prerelease --notes "RC9: WSM Image Catalog for three Windows profiles, trusted saved HTTPS+SHA-256 sources, cache re-verification and reuse, guest-only preparation, private standalone VHDX export plus checksum. Public catalog contains ISO metadata only, no Windows VHDX hosted. Windows CI self-tests and UI smoke tests passed; actual Hyper-V operations remain unverified."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.9" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
