@@ -1,0 +1,29 @@
+name: Publish Rust 3.2.0 hotfix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.2.0.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50556793459 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.2.0.exe
+          echo 'd7c325a0ac1c66a9e93190c36f36edf17135cf781fdee8a00d21810fa241952a  WindowsSandboxManager_Rust_v3.2.0.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.2.0 WindowsSandboxManager_Rust_v3.2.0.exe --target 36a0d1872fe437214793bb7abdab71028bfb5999 --title "Windows Sandbox Manager — Rust 3.2.0" --prerelease --notes "Guest-only Hyper-V installation: create a blank VHDX through WMI, attach the bootable installer ISO and tiny generated Autounattend.xml ISO as read-only VM DVD drives, and run Windows Setup inside the new isolated VM. No host VHDX or ISO mount calls remain in the Rust launcher. WillWipeDisk=false, exact owned storage verification, network and selected integration disabled, Basic Session required. Compact OS requested by Setup. Historical pinned official media selects image index 1; other media can prompt for edition. Press a DVD boot key if prompted, complete OOBE, verify Windows version, shut down, and mark setup complete to eject the DVDs. Windows 11 may require enabling TPM in Hyper-V Manager; no bypass. Cancel preparation before boot; use owned emergency VM power-off during installation. Low host space monitored while launcher is open, not a hard disk quota. Protected LAB observer available via read-only guest DVD; manually run Observer.exe --guest-lab. No host offline cleanup or per-guest registry editing. WIM/ESD downloads remain; bootable ISO required for installation. Windows CI compilation, answer XML/ISO byte layout and UI tests passed (84 ms cold UI measurement); real Hyper-V installation and guest DVD behavior still need validation. C# 2.18 is unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.2.0" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
