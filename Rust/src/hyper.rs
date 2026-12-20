@@ -19,6 +19,14 @@ pub fn safe_dir(p:&Path)->R<()>{
 pub fn safe_file(p:&Path)->R<fs::Metadata>{safe_dir(p.parent().ok_or("Missing parent")?)?;let m=fs::symlink_metadata(p).map_err(err)?;if !m.is_file()||m.file_attributes()&0x400!=0{return Err("File is missing or redirected".into())}Ok(m)}
 pub fn free(p:&Path,required:u64)->R<()> {safe_dir(p)?;let mut a=0;unsafe{if GetDiskFreeSpaceExW(wide(p).as_ptr(),&mut a,std::ptr::null_mut(),std::ptr::null_mut())==0{return Err(err(std::io::Error::last_os_error()));}}if a<required{Err(format!("Free space {:.1} GiB; need {:.1} GiB (temporary deployment reserve)",a as f64/GB as f64,required as f64/GB as f64))}else{Ok(())}}
 pub fn size(p:&Path)->R<u64>{safe_file(p)?;allocated_size(p)}
+// Move an app-owned downloaded file to a newly created local profile, without
+// replacement or cross-volume copying. Never mount it as a host disk.
+pub fn move_new(source:&Path,dest:&Path)->R<()>{
+ safe_file(source)?;safe_dir(dest.parent().ok_or("Missing target directory")?)?;
+ if dest.exists(){return Err("Target already exists; no file overwritten".into())}
+ if unsafe{MoveFileExW(wide(source).as_ptr(),wide(dest).as_ptr(),8)}==0{return Err(err(std::io::Error::last_os_error()))}
+ safe_file(dest)?;Ok(())
+}
 fn allocated_size(p:&Path)->R<u64>{let mut high=0;let low=unsafe{GetCompressedFileSizeW(wide(p).as_ptr(),&mut high)};if low==u32::MAX{return Err("Cannot measure allocated file size".into())}Ok((high as u64)<<32|low as u64)}
 fn folder_size(p:&Path)->R<u64>{safe_dir(p)?;folder_size_inner(p)}
 fn folder_size_inner(p:&Path)->R<u64>{let mut total=0u64;for e in fs::read_dir(p).map_err(err)?{let p=e.map_err(err)?.path();let m=fs::symlink_metadata(&p).map_err(err)?;if m.file_attributes()&0x400!=0{return Err("Unexpected reparse point in VM folder".into())}total=total.checked_add(if m.is_dir(){folder_size_inner(&p)?}else if m.is_file(){allocated_size(&p)?}else{return Err("Unexpected VM folder object".into())}).ok_or("Size overflow")?;}Ok(total)}
@@ -137,6 +145,24 @@ impl Hv{
   self.scope.method(&self.scope.one("Msvm_ImageManagementService")?,"CreateVirtualHardDisk",vec![("VirtualDiskSettingData",Val::string(&d.xml()?)?)])?;safe_file(p)?;Ok(())
  }
  pub fn capacity(&self,p:&Path)->R<u64>{field(&self.disk_info(p)?,"MaxInternalSize")?.parse().map_err(err)}
+ // Validate metadata without mounting. Only a complete, standalone VHDX can
+ // be adopted as a downloaded base. Bootability/Windows edition are guest checks.
+ pub fn standalone(&self,p:&Path)->R<(u64,bool)>{
+  let xml=self.disk_info(p)?;let kind=field(&xml,"Type")?;
+  if field(&xml,"Format")?!="3"||!matches!(kind.as_str(),"2"|"3")||!field(&xml,"ParentPath")?.is_empty(){return Err("A standalone dynamic or fixed VHDX is required, no parent chain".into())}
+  let cap=field(&xml,"MaxInternalSize")?.parse::<u64>().map_err(err)?;
+  if cap==0||cap>2048*GB{return Err("Invalid or unsupported VHDX capacity".into())}
+  for slot in self.scope.query("SELECT * FROM Msvm_StorageAllocationSettingData")?{if slot.list("HostResource")?.iter().any(|x|same(Path::new(x),p)){return Err("Downloaded VHDX is already attached".into())}}
+  Ok((cap,kind=="2"))
+ }
+ pub fn isolate_unready(&self,p:&Profile)->R<()>{
+  let vm=self.require_off(p)?;self.verify_storage(&vm,&p.disk(),&[])?;
+  for cls in Self::NET_CLASSES{self.remove(self.resources(&vm,cls)?)?;}
+  for cls in Self::INTEGRATION{let r=one(self.resources(&vm,cls)?,cls)?;r.set("EnabledState",Val::int(3))?;self.modify(&[&r])?;}
+  for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Network adapter still present".into())}}
+  for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Integration not disabled".into())}}
+  Ok(())
+ }
  pub fn create(&self,mode:&str,folder:PathBuf,parent:Option<PathBuf>,capacity:u64,budget_:u64,fixed:bool,ram:u64,cpu:u64)->R<Profile>{
   let tag=unique();let name=format!("WSM-Rust-{mode}-{tag}");let marker=format!("WindowsSandboxManagerRust:{tag}");let d=self.scope.new_obj("Msvm_VirtualSystemSettingData")?;
   d.set("ElementName",Val::string(&name)?)?;d.set("VirtualSystemSubType",Val::string("Microsoft:Hyper-V:SubType:2")?)?;d.set("Notes",Val::strings(&[marker])?)?;
@@ -331,7 +357,7 @@ impl Hv{
    p.maintenance=true;p.save()?;let iso=crate::install::observer_iso(p)?;
    self.dvd(&self.require_off(p)?,"1",&iso)?;p.maintenance=false;p.save()?;self.verify_lab(p)?;
   }else{
-   self.network(p,net,switch)?;if p.ready&&reset&&!p.fixed{self.checkpoint(p)?;}
+   if !p.ready{self.isolate_unready(p)?;}else{self.network(p,net,switch)?;}if p.ready&&reset&&!p.fixed{self.checkpoint(p)?;}
    // Basic Session provides no camera, microphone, clipboard or drive
    // redirection; do not modify a guest registry hive on the host.
   }
