@@ -33,6 +33,33 @@ fn source(mode:&str)->R<(&'static str,u64,&'static str)>{match mode{
  "win11"=>Ok(("https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",0,"")),_=>Err("Invalid edition".into())}}
 pub fn official_iso_link(mode:&str)->R<&'static str>{source(mode).map(|(url,_,_)|url)}
 unsafe fn header(req:H,kind:u32)->R<String>{let mut p=[0u16;8192];let mut bytes=(p.len()*2)as u32;ok(WinHttpQueryHeaders(req,kind,ptr::null(),p.as_mut_ptr().cast(),&mut bytes,ptr::null_mut()))?;Ok(String::from_utf16_lossy(&p[..p.iter().position(|&x|x==0).unwrap_or(p.len())]))}
+// Fixed catalog endpoints only. Bounded in memory, no redirects, no files, no credentials.
+pub fn catalog_text(url:&str,cancel:&AtomicBool)->R<String>{
+ const LIMIT:usize=8192;
+ let (host,path)=parse_url(url,false)?;
+ if !matches!(host,"massedsandbox.github.io"|"raw.githubusercontent.com"){return Err("Invalid catalog host".into())}
+ stopped(cancel)?;
+ unsafe{
+  let s=Handle::new(WinHttpOpen(wide("WSM-Catalog/1").as_ptr(),4,ptr::null(),ptr::null(),0))?;
+  ok(WinHttpSetTimeouts(s.0,5000,5000,5000,5000))?;
+  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;
+  let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
+  let never:u32=0;ok(WinHttpSetOption(r.0,63,(&never as *const u32).cast(),4))?;
+  ok(WinHttpSendRequest(r.0,ptr::null(),0,ptr::null(),0,0,0))?;
+  ok(WinHttpReceiveResponse(r.0,ptr::null()))?;
+  let status=header(r.0,19)?.parse::<u32>().map_err(err)?;
+  if status!=200{return Err(format!("Catalog HTTP {status}"))}
+  if let Ok(n)=header(r.0,5){if n.parse::<usize>().map_err(err)?>LIMIT{return Err("Catalog response too large".into())}}
+  let content=header(r.0,1).unwrap_or_default().to_ascii_lowercase();
+  if !content.starts_with("text/plain"){return Err("Catalog must be text/plain".into())}
+  let mut result=Vec::with_capacity(512);let mut buf=[0u8;1024];let deadline=std::time::Duration::from_secs(15);let began=Instant::now();
+  loop{stopped(cancel)?;if began.elapsed()>deadline{return Err("Catalog response deadline exceeded".into())}let mut n=0;ok(WinHttpReadData(r.0,buf.as_mut_ptr().cast(),buf.len()as u32,&mut n))?;
+   if n==0{break}if result.len()+n as usize>LIMIT{return Err("Catalog response too large".into())}
+   result.extend_from_slice(&buf[..n as usize]);
+  }
+  String::from_utf8(result).map_err(err)
+ }
+}
 pub fn get(mode:&str,folder:&Path,reserve:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{let (start,expected,hash)=source(mode)?;get_inner(start,expected,hash,"iso",true,mode,folder,reserve,0,report,cancel)}
 // Reuse only a historical ISO matching the built-in exact byte count AND
 // SHA-256. Ignore unpinned/current media and never trust source.txt alone.
@@ -62,7 +89,7 @@ pub fn reuse_pinned(mode:&str,base:&Path,reserve:u64,report:&dyn Fn(String),canc
 }
 // Previously downloaded catalog files are reused only after a complete
 // SHA-256 recheck; the source log is a cheap candidate filter, not authority.
-pub fn reuse_vhdx(base:&Path,hash:&str,ram:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<Option<PathBuf>>{
+pub fn reuse_vhdx(base:&Path,hash:&str,expected:u64,ram:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<Option<PathBuf>>{
  if !valid_hash(hash){return Err("Invalid VHDX digest".into())}
  let hash=hash.to_ascii_lowercase();hyper::safe_dir(base)?;
  let mut candidates=0;let mut buf=Vec::new();
@@ -72,7 +99,7 @@ pub fn reuse_vhdx(base:&Path,hash:&str,ram:u64,budget:u64,report:&dyn Fn(String)
   let Ok(s)=fs::read_to_string(&log)else{continue};
   if !s.lines().any(|l|l==format!("SHA-256: {hash}")){continue}
   let Ok(m)=hyper::safe_file(&path)else{continue};
-  if m.len()<1024*1024||m.len()>128*GB{continue}
+  if m.len()<1024*1024||m.len()>128*GB||(expected>0&&m.len()!=expected){continue}
   if candidates>=4{break}candidates+=1;
   let keep=ram.checked_mul(1048576).and_then(|x|x.checked_add(2*GB)).ok_or("Size overflow")?;
   hyper::free(base,keep)?;hyper::budget(hyper::size(&path)?.checked_add(keep).ok_or("Size overflow")?,budget)?;
@@ -89,8 +116,8 @@ pub fn custom(url:&str,hash:&str,ext:&str,mode:&str,folder:&Path,report:&dyn Fn(
  get_inner(url,0,&hash.to_ascii_lowercase(),ext,false,mode,folder,0,0,report,cancel)
 }
 // Direct-download path with a guest RAM/metadata reserve and a monitored host budget.
-pub fn for_vm(url:&str,hash:&str,mode:&str,folder:&Path,ram:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
- validate_custom(url,hash)?;get_inner(url,0,&hash.to_ascii_lowercase(),"vhdx",false,mode,folder,ram*1048576+2*GB,budget,report,cancel)
+pub fn for_vm(url:&str,hash:&str,expected:u64,mode:&str,folder:&Path,ram:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
+ validate_custom(url,hash)?;get_inner(url,expected,&hash.to_ascii_lowercase(),"vhdx",false,mode,folder,ram*1048576+2*GB,budget,report,cancel)
 }
 fn vhdx_magic(bytes:&[u8])->bool{bytes.starts_with(b"vhdxfile")}
 // Recognize optical image descriptors without mounting or invoking a parser.
@@ -101,7 +128,7 @@ fn iso_magic(bytes:&[u8])->bool{
 fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str,folder:&Path,reserve:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  let mut u=start.to_owned();let original=parse_url(start,microsoft)?.0.to_ascii_lowercase();let part=folder.join(format!("image.{ext}.part"));let dest=folder.join(format!("image.{ext}"));let mut own_part=false;
  let result=(||unsafe{
- let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.9").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
+ let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.10").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
  for _ in 0..8{stopped(cancel)?;let (host,path)=parse_url(&u,microsoft)?;if !microsoft&&!host.eq_ignore_ascii_case(&original){return Err("Cross-host redirect rejected. Use the final HTTPS address from the trusted publisher.".into())}
  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
  // WINHTTP_OPTION_REDIRECT_POLICY_NEVER: manually validate every hop.

@@ -1,0 +1,5 @@
+WSM-PUBLIC-CATALOG-1
+win10
+x64
+2
+unavailable

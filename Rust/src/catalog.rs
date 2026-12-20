@@ -6,6 +6,39 @@ use std::{fs,io::{Read,Write},path::{Path,PathBuf},os::windows::fs::{MetadataExt
 pub struct Entry{pub url:String,pub hash:String}
 const MAX: u64=8192;
 fn allowed(mode:&str)->bool{matches!(mode,"win10"|"win11"|"win11-21h2")}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct PublicEntry{pub entry:Entry,pub bytes:u64}
+pub const PAGES:&str="https://massedsandbox.github.io/WindowsSandboxManager/catalog";
+const FALLBACK:&str="https://raw.githubusercontent.com/massedsandbox/WindowsSandboxManager/main/docs/catalog";
+// Strict, versioned text manifest; no general-purpose JSON parser or dependencies.
+// The selected edition, x64, Gen 2, byte count and publisher digest are mandatory.
+pub fn public_decode(mode:&str,data:&str)->R<Option<PublicEntry>>{
+ if data.len()>MAX as usize||!allowed(mode){return Err("Invalid public catalog size or edition".into())}
+ let fields:Vec<_>=data.lines().collect();
+ if fields.len()<5||fields[0]!="WSM-PUBLIC-CATALOG-1"||fields[1]!=mode||fields[2]!="x64"||fields[3]!="2"{return Err("Public catalog schema, edition or architecture mismatch".into())}
+ match fields[4]{
+  "unavailable" if fields.len()==5=>Ok(None),
+  "ready" if fields.len()==8=>{
+   let bytes=fields[5].parse::<u64>().map_err(err)?;
+   if !(1024*1024..=128*GB).contains(&bytes){return Err("Public image outside allowed size".into())}
+   let entry=validate(fields[6],fields[7])?;
+   Ok(Some(PublicEntry{entry,bytes}))
+  },_=>Err("Invalid public catalog status or fields".into())
+ }
+}
+pub fn public_fetch(mode:&str,report:&dyn Fn(String),cancel:&AtomicBool)->R<(Option<PublicEntry>,String)>{
+ if !allowed(mode){return Err("Invalid catalog edition".into())}
+ report("Checking WSM GitHub Pages catalog…".into());
+ match download::catalog_text(&format!("{PAGES}/{mode}.txt"),cancel){
+  Ok(data)=>Ok((public_decode(mode,&data)?,"GitHub Pages".into())),
+  Err(first)=>{
+   if cancel.load(Ordering::Relaxed){return Err("Catalog check cancelled".into())}
+   report(format!("Pages unavailable ({first}); checking the same manifest in GitHub…"));
+   let data=download::catalog_text(&format!("{FALLBACK}/{mode}.txt"),cancel).map_err(|e|format!("GitHub Pages: {first}; repository fallback: {e}. Check your network or use a local trusted source."))?;
+   Ok((public_decode(mode,&data)?,"GitHub repository fallback".into()))
+  }
+ }
+}
 fn folder()->R<PathBuf>{Ok(hyper::root()?.parent().ok_or("Missing catalog parent")?.join("ImageCatalog"))}
 fn validate(url:&str,hash:&str)->R<Entry>{
  if url.len()>4096||url.contains('?')||url.chars().any(|c|c.is_control()){return Err("Saved catalog URLs must be stable HTTPS URLs without query credentials. Use Tools for a temporary signed URL.".into())}
@@ -69,5 +102,8 @@ pub fn export(hv:&hyper::Hv,p:&hyper::Profile,dest:&Path,report:&dyn Fn(String),
 }
 pub fn self_test()->bool{
  let hash="A".repeat(64);let url="https://example.com/own.vhdx";let data=format!("WSM-IMAGE-CATALOG-1\nwin10\n{url}\n{hash}\n");
- decode("win10",&data).map(|x|x.hash)==Ok(hash.to_ascii_lowercase())&&decode("win11",&data).is_err()&&validate("http://example.com/x",&hash).is_err()&&validate("https://example.com/file?token=x",&hash).is_err()&&validate(url,"bad").is_err()&&filename("../win10").is_err()
+ let sample=format!("WSM-PUBLIC-CATALOG-1\nwin10\nx64\n2\nready\n2097152\n{url}\n{hash}\n");
+ let missing="WSM-PUBLIC-CATALOG-1\nwin10\nx64\n2\nunavailable\n";
+ let valid=public_decode("win10",&sample).map(|e|e.map(|p|p.bytes))==Ok(Some(2097152))&&public_decode("win10",missing)==Ok(None)&&public_decode("win11",&sample).is_err()&&public_decode("win10",&sample.replace("2097152","0")).is_err()&&public_decode("win10",&sample.replace("x64","arm64")).is_err()&&public_decode("win10",&sample.replace("https://","http://")).is_err()&&public_decode("win10",&format!("{missing}unexpected")).is_err();
+ valid&&decode("win10",&data).map(|x|x.hash)==Ok(hash.to_ascii_lowercase())&&decode("win11",&data).is_err()&&validate("http://example.com/x",&hash).is_err()&&validate("https://example.com/file?token=x",&hash).is_err()&&validate(url,"bad").is_err()&&filename("../win10").is_err()
 }

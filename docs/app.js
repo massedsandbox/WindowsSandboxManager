@@ -1,8 +1,9 @@
 "use strict";
 const en={
-navDownload:"Download",navCatalog:"Images",navFeatures:"Features",heroTitle:"Your Windows.\nYour sandbox.",heroLead:"Native launcher for Windows Sandbox and Hyper-V. Set resources, choose images and work in an isolated virtual environment.",getRust:"Download Rust",seeCatalog:"Image catalog ↗",platform:"Windows x64 · Portable launcher · Open source",panelTitle:"Select environment",native:"Native environment",newAnd21:"Current and 21H2",metricSpeed:"UI startup in CI",metricSize:"Rust EXE size",metricEditions:"Independent editions",metricTests:"RC9 automated tests passed",downloadKicker:"Get the app",downloadTitle:"Choose your edition",allReleases:"All releases ↗",recommended:"Recommended",rustDescription:"Native Win32 launcher, image catalog, Hyper-V controls and Malware LAB. No separate backend directory.",downloadExe:"↓ Download EXE",releaseNotes:"Release notes ↗",cDescription:"Alternative edition with classic UI and the original Malware LAB observer. Feature sets differ.",testNotice:"RC9 is a prerelease. Windows CI tested compilation and UI. Real Hyper-V installation and export still need validation. 72 ms is one CI measurement, not a guarantee on every PC.",catalogTitle:"Windows images",catalogSubtitle:"Official ISO sources for guest installation and your own verified VHDX files.",vhdxPending:"VHDX not published",officialIso:"Official ISO ↗",historical:"Historical Microsoft link; availability is not guaranteed.",currentBuild:"Current edition · x64 · Gen 2",evaluation:"Microsoft evaluation media; license terms apply.",ownTitle:"Your own ready image",ownDescription:"In RC9 install Windows inside Hyper-V, shut down the VM and mark it ready. Export a VHDX and SHA-256. Add a direct HTTPS URL from authorized storage to the local catalog. We do not host copies of Windows.",catalogDocs:"Documentation ↗",featuresKicker:"Rust capabilities",featuresTitle:"Control your environment",f1Title:"Flexible resources",f1Desc:"Configure RAM, vCPU and virtual disk capacity with host capability checks.",f2Title:"No host mounting",f2Desc:"Install Windows inside Hyper-V, without mounting its VHDX into the host file system.",f3Desc:"Guest-side observer, manual log import and emergency power off. Isolation is not absolute.",f4Title:"Personal catalog",f4Desc:"Save HTTPS sources, verify SHA-256, reuse and export VHDX images.",f5Title:"Session reset",f5Desc:"Differencing disks and checkpoints for prepared profiles without overwriting old files.",f6Title:"Lightweight UI",f6Desc:"Native Win32 controls, hover effects, themes, optional animations and fullscreen.",footer:"Independent project, not a Microsoft product. Windows is licensed by Microsoft.",reportBug:"Report a bug ↗"
+navDownload:"Download",navCatalog:"Images",navFeatures:"Features",heroTitle:"Your Windows.\nYour sandbox.",heroLead:"Native launcher for Windows Sandbox and Hyper-V. Set resources, choose images and work in an isolated virtual environment.",getRust:"Download Rust",seeCatalog:"Image catalog ↗",platform:"Windows x64 · Portable launcher · Open source",panelTitle:"Select environment",native:"Native environment",newAnd21:"Current and 21H2",metricSpeed:"UI startup in CI",metricSize:"Rust EXE size",metricEditions:"Independent editions",metricTests:"RC9 automated tests passed",downloadKicker:"Get the app",downloadTitle:"Choose your edition",allReleases:"All releases ↗",recommended:"Recommended",rustDescription:"Native Win32 launcher, image catalog, Hyper-V controls and Malware LAB. No separate backend directory.",downloadExe:"↓ Download EXE",releaseNotes:"Release notes ↗",cDescription:"Alternative edition with classic UI and the original Malware LAB observer. Feature sets differ.",testNotice:"RC9 is a prerelease. Windows CI tested compilation and UI. Real Hyper-V installation and export still need validation. 72 ms is one CI measurement, not a guarantee on every PC.",catalogTitle:"Windows images",catalogSubtitle:"Official ISO sources for guest installation and your own verified VHDX files.",vhdxPending:"VHDX not published",officialIso:"Official ISO ↗",historical:"Historical Microsoft link; availability is not guaranteed.",currentBuild:"Current edition · x64 · Gen 2",evaluation:"Microsoft evaluation media; license terms apply.",ownTitle:"Your own ready image",ownDescription:"In RC9 install Windows inside Hyper-V, shut down the VM and mark it ready. Export a VHDX and SHA-256. Add a direct HTTPS URL from authorized storage to the local catalog. In RC10, Get VHDX from website checks the public catalog on demand. We do not host copies of Windows.",catalogDocs:"Documentation ↗",featuresKicker:"Rust capabilities",featuresTitle:"Control your environment",f1Title:"Flexible resources",f1Desc:"Configure RAM, vCPU and virtual disk capacity with host capability checks.",f2Title:"No host mounting",f2Desc:"Install Windows inside Hyper-V, without mounting its VHDX into the host file system.",f3Desc:"Guest-side observer, manual log import and emergency power off. Isolation is not absolute.",f4Title:"Personal catalog",f4Desc:"Save HTTPS sources, verify SHA-256, reuse and export VHDX images.",f5Title:"Session reset",f5Desc:"Differencing disks and checkpoints for prepared profiles without overwriting old files.",f6Title:"Lightweight UI",f6Desc:"Native Win32 controls, hover effects, themes, optional animations and fullscreen.",footer:"Independent project, not a Microsoft product. Windows is licensed by Microsoft.",reportBug:"Report a bug ↗"
 };
 const items=Array.from(document.querySelectorAll("[data-i]"));
+const publicImages=new Map();
 const original=new Map(items.map(e=>[e,e.textContent.trim()]));
 let language="ru";
 function setLanguage(value){
@@ -14,6 +15,31 @@ function setLanguage(value){
  else if(key==="vhdxPending"){const dot=document.createElement("span");dot.className="status-dot";e.replaceChildren(dot,document.createTextNode(text));}
  else e.textContent=text;
  }
+ renderImageStatus();
  const toggle=document.getElementById("language");toggle.textContent=value==="en"?"RU":"EN";toggle.setAttribute("aria-label",value==="en"?"Переключить на русский":"Switch to English");
 }
 document.getElementById("language").addEventListener("click",()=>setLanguage(language==="ru"?"en":"ru"));
+
+function renderImageStatus(){
+ for(const e of document.querySelectorAll("[data-edition]")){
+  const status=publicImages.get(e.dataset.edition);if(!status)continue;
+  const dot=document.createElement("span");dot.className="status-dot";
+  const label=status.ready?(language==="en"?"VHDX available":"VHDX доступен")+" • "+(status.bytes/1073741824).toFixed(2)+" GiB":(language==="en"?"VHDX not published":"VHDX не опубликован");
+  e.replaceChildren(dot,document.createTextNode(label));e.classList.toggle("available",status.ready);
+ }
+}
+async function readImage(mode){
+ try{
+  const r=await fetch("catalog/"+mode+".txt",{cache:"no-store"});
+  if(!r.ok)return;
+  const data=await r.text();if(data.length>8192)return;
+  const f=data.trimEnd().split(/\r?\n/);
+  if(f[0]!=="WSM-PUBLIC-CATALOG-1"||f[1]!==mode||f[2]!=="x64"||f[3]!=="2")return;
+  if(f.length===5&&f[4]==="unavailable"){publicImages.set(mode,{ready:false});}
+  else if(f.length===8&&f[4]==="ready"&&/^\d+$/.test(f[5])&&Number(f[5])>=1048576&&Number(f[5])<=137438953472&&/^https:\/\/[a-z0-9.-]+\/[^?#\s]+$/i.test(f[6])&&/^[a-f0-9]{64}$/i.test(f[7])){
+   publicImages.set(mode,{ready:true,bytes:Number(f[5])});
+  }
+  renderImageStatus();
+ }catch{/* Offline or unpublished is not evidence of availability. */}
+}
+for(const m of ["win10","win11","win11-21h2"])readImage(m);
