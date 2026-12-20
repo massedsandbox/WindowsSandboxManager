@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.6 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.6.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50617504465 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.6.exe
+          echo '11df74154c71dcc0537f43cf8d79e50b1e4d31258e93e54de7975fe9ca79389c  WindowsSandboxManager_Rust_v3.3.0-rc.6.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.6 WindowsSandboxManager_Rust_v3.3.0-rc.6.exe --target cd5e33d17e3dd663ffd52ad3eef450c14108f613 --title "Windows Sandbox Manager — Rust 3.3.0-rc.6" --prerelease --notes "Fix the Enhanced Session policy blocker on hosts with no VMs. Before download/install/start, if the host policy permits Enhanced Session, WSM offers an explicit default-No confirmation to disable it for ALL VMs. The native WMI operation verifies host inventory and requires all VMs off, changes only EnhancedSessionModeEnabled, then re-reads the actual policy. Declining or an unverified state blocks the operation. Basic Session is rechecked on connect and during install monitoring, with no host disk mounts, no weakening of device isolation. The policy can be re-enabled manually in Hyper-V Manager; WSM never re-enables it automatically. Windows CI build, empty/active VM inventory tests and Win32 smoke test passed (115 ms cold UI); the real WMI write and Hyper-V installation remain untested. C# unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.6" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
