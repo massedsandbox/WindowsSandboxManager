@@ -85,6 +85,17 @@ fn service_hint(admin:bool,state:Result<u32,u32>)->&'static str{
  }
 }
 fn hv_error(detail:&str)->String{format!("{}\n\nHyper-V diagnostic: {detail}\nOriginal Windows Sandbox uses a separate launcher path.",service_hint(elevated_admin(),vmms_state()))}
+// Explicit read-only readiness report. Does not change feature or service state.
+pub fn diagnostics()->String{
+ let admin=elevated_admin();let state=vmms_state();
+ let service=match state{Ok(4)=>"running".into(),Ok(1)=>"stopped".into(),Ok(n)=>format!("state {n}"),Err(1060)=>"not installed".into(),Err(n)=>format!("unavailable ({n})")};
+ let mut out=format!("Hyper-V readiness report\nAdministrator: {}\nVMMS: {service}",if admin{"yes"}else{"no"});
+ if !admin||state!=Ok(4){out.push_str("\n");out.push_str(service_hint(admin,state));return out}
+ match (||->R<String>{let _com=wmi::Apartment::init()?;let hv=Hv::new()?;Ok(match hv.basic(){Ok(())=>"WMI: available\nBasic Session: ready".into(),Err(e)=>format!("WMI: available\nBasic Session: {e}")})})(){
+  Ok(s)=>{out.push_str("\n");out.push_str(&s);},Err(e)=>{out.push_str("\n");out.push_str(&e);}
+ }
+ out.push_str("\nNo host settings changed. VM boot and guest installation are not tested by this report.");out
+}
 pub fn self_test()->bool{
  service_hint(false,Ok(4)).contains("administrator")&&service_hint(true,Err(1060)).contains("not installed")&&service_hint(true,Ok(1)).contains("stopped")&&service_hint(true,Ok(2)).contains("starting")&&service_hint(true,Ok(4)).contains("WMI provider")
 }
@@ -172,7 +183,7 @@ impl Hv{
   if !self.snapshots(p)?.is_empty()||!same(&self.active_disk(p)?,&p.disk()){return Err("Restoration not verified; start blocked".into())}p.snapshot.clear();p.lab=false;p.save()
  }
  pub fn active_disk(&self,p:&Profile)->R<PathBuf>{let vm=self.require_off(p)?;let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;let files=r.list("HostResource")?;if files.len()!=1{return Err("Ambiguous disk allocation".into())}let path=PathBuf::from(&files[0]);safe_file(&path)?;if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||!matches!(path.extension().and_then(|s|s.to_str()),Some("vhdx"|"avhdx")){return Err("Disk outside owned folder".into())}Ok(path)}
- fn basic(&self)->R<()>{let v=self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?;if v.boolean("EnhancedSessionModeEnabled")?{return Err("Disable Allow enhanced session mode in Hyper-V Settings > Enhanced Session Mode Policy (host), then retry. WSM never changes global policy.".into())}Ok(())}
+ pub fn basic(&self)->R<()>{let v=self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?;if v.boolean("EnhancedSessionModeEnabled")?{return Err("Disable Allow enhanced session mode in Hyper-V Settings > Enhanced Session Mode Policy (host), then retry. WSM never changes global policy.".into())}Ok(())}
  // Only an owned file-backed disk and the exact expected read-only DVD
  // images are allowed. No pass-through disks, writable host shares, or
  // external devices are configured by this launcher.

@@ -1,4 +1,4 @@
-Windows Sandbox Manager 3.2.0 Rust — standalone Win32 application
+Windows Sandbox Manager 3.3.0-rc.1 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 Hyper-V operations request explicit UAC elevation only when required. The normal
 Sandbox path does not require Hyper-V management WMI or elevate the launcher.
@@ -51,3 +51,5 @@ uses the same direct launch and watches the desktop by default in Sandbox.
 Windows audit remains available without any observer executable.
 
 Guest-only installation creates a new blank dynamic/fixed VHDX through Hyper-V WMI, attaches the bootable installer ISO and tiny nonbootable answer ISO to the owned VM, and verifies exact storage/device slots before boot. No VHDX or ISO is mounted on the host. Windows Setup only formats the blank guest disk; WillWipeDisk=false. No TPM or Secure Boot bypass. Official pinned historical media selects index 1; other media may require image choice in guest. Account OOBE and winver confirmation are manual. Windows 11 may need TPM enabled through Hyper-V Manager before pressing Start VM. During preparation use Cancel; after boot use guest shutdown or explicit emergency VM stop. Installation monitors low free space while the launcher is open; not a hard quota. WIM/ESD alone cannot boot; download/import tools remain, DBI uses standalone WIM only. C# edition unchanged.
+
+Release candidate: preparation cancellation is visible on every tab; the VM profile is pinned while a worker runs. After guest setup starts, the Windows profile offers Stop VM setup (explicit emergency power-off, files preserved). Tools has read-only Hyper-V readiness and selected VM folder; Settings copies last operation and error. Physical Hyper-V setup remains unverified. No changes to C# or host disk mounting policy.
