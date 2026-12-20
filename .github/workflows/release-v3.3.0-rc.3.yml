@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.3 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.3.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50616017485 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.3.exe
+          echo 'd75496e035c9a4d0fb5c4046fbcb7c950d0282ba209370645a60ecccebc7dab8  WindowsSandboxManager_Rust_v3.3.0-rc.3.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.3 WindowsSandboxManager_Rust_v3.3.0-rc.3.exe --target 5a83eb5757985dc896434f9f44b464504172b19a --title "Windows Sandbox Manager — Rust 3.3.0-rc.3" --prerelease --notes "Fix stuck button hover highlights after rapid cursor movement. Independent fade transitions with continuous interpolation and a final repaint for every affected button. Reset hover on tab switch, window deactivation and animation toggle. Single shared timer stops when fades finish. Windows CI build, regression test and UI smoke test passed (116 ms cold UI); physical mouse/display testing on the user's computer remains pending. Prior VHDX preparation and no-host-mount safeguards unchanged; C# edition unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.3" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
