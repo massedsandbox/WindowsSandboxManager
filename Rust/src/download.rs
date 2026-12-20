@@ -45,7 +45,7 @@ fn vhdx_magic(bytes:&[u8])->bool{bytes.starts_with(b"vhdxfile")}
 fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str,folder:&Path,reserve:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  let mut u=start.to_owned();let original=parse_url(start,microsoft)?.0.to_ascii_lowercase();let part=folder.join(format!("image.{ext}.part"));let dest=folder.join(format!("image.{ext}"));let mut own_part=false;
  let result=(||unsafe{
- let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.3").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
+ let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.4").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
  for _ in 0..8{stopped(cancel)?;let (host,path)=parse_url(&u,microsoft)?;if !microsoft&&!host.eq_ignore_ascii_case(&original){return Err("Cross-host redirect rejected. Use the final HTTPS address from the trusted publisher.".into())}
  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
  // WINHTTP_OPTION_REDIRECT_POLICY_NEVER: manually validate every hop.

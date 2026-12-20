@@ -1,4 +1,4 @@
-Windows Sandbox Manager 3.3.0-rc.3 Rust — standalone Win32 application
+Windows Sandbox Manager 3.3.0-rc.4 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 Hyper-V operations request explicit UAC elevation only when required. The normal
 Sandbox path does not require Hyper-V management WMI or elevate the launcher.
@@ -57,3 +57,5 @@ Release candidate: preparation cancellation is visible on every tab; the VM prof
 Ready-made VHDX: choose a Windows profile, Get ready-made VHDX, enter a trusted direct HTTPS URL and publisher SHA-256, then Download & prepare VM (requires explicit UAC). No built-in official VHDX URLs are verified for these profiles. Checks declared size, disk reserve, signature and SHA-256, rejects cross-publisher redirects, validates standalone VHDX metadata through Hyper-V and moves the downloaded file (no multi-GiB duplicate, no host mount). VM remains off; first launch before marking ready uses network and selected integration disabled. Verify architecture, Windows edition/build and licensing inside guest; Gen 2/UEFI x64 media and virtual TPM for Windows 11 required. Existing profiles never overwritten. Partial downloads are removed, verified downloads and incomplete profiles preserved on later failure. Hash verification can now be cancelled. Fixed and dynamic images keep their original capacity; the monitored host budget is not a hard quota.
 
 RC3: per-button hover transitions and guaranteed final repaint after quick mouse movement; all fade states cleared on tab changes, focus loss and animation toggle. A single timer runs only while fades are active. Other VM features unchanged.
+
+RC4: window background clips child controls; navigation animation invalidates only the previous and current sidebar accent rectangles. Tab visibility and child layout repaints are queued without synchronous per-window redraws. Regression smoke test checks the actual Win32 update region and child visibility. Other VM features unchanged.

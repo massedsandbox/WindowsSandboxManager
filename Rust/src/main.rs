@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.3 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.4 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -36,7 +36,7 @@ mod win {
     const WM_CTLCOLORBTN:u32=0x135; const WM_CTLCOLOREDIT:u32=0x133;
     const WM_SETFONT:u32=0x30; const BM_GETCHECK:u32=0xf0; const BM_SETCHECK:u32=0xf1;
     const WS_CHILD:u32=0x40000000; const WS_VISIBLE:u32=0x10000000; const WS_TABSTOP:u32=0x10000;
-    const WS_BORDER:u32=0x00800000; const WS_OVERLAPPEDWINDOW:u32=0x00cf0000;
+    const WS_CLIPCHILDREN:u32=0x02000000; const WS_BORDER:u32=0x00800000; const WS_OVERLAPPEDWINDOW:u32=0x00cf0000;
     const NATIVE:u8=1; const HYPER:u8=2; const LAB:u8=4; const SETTINGS:u8=8; const GUEST:u8=16; const TOOLS:u8=32; const ALL:u8=47; const OWNER:u32=0xb;
     const TAB_FIRST:usize=101; const HOST:usize=200; const TITLE:usize=201; const INFO:usize=202;
     const RAM:usize=203; const NET:usize=204; const CAM:usize=205; const MIC:usize=206; const CLIP:usize=207;
@@ -105,6 +105,8 @@ mod win {
         fn EndPaint(h:H,p:*const Paint)->i32;
         fn FillRect(dc:H,r:*const Rect,b:H)->i32;
         fn InvalidateRect(h:H,r:*const Rect,erase:i32)->i32;
+        fn GetUpdateRect(h:H,r:*mut Rect,erase:i32)->i32;
+        fn ValidateRect(h:H,r:*const Rect)->i32;
         fn SetTimer(h:H,id:usize,period:u32,callback:usize)->usize;
         fn KillTimer(h:H,id:usize)->i32;
         fn MessageBoxW(h:H,text:*const u16,title:*const u16,flags:u32)->i32;
@@ -696,7 +698,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.3 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.4 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -808,7 +810,10 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let sx=(r.right.max(1) as f64/1000.0).max(0.65);let sy=(r.bottom.max(1) as f64/650.0).max(0.65);
         for c in &(*APP).controls{
             if GetWindowLongPtrW(c.h,-16)&(WS_VISIBLE as isize)==0{continue;}
-            MoveWindow(c.h,(c.x as f64*sx) as i32,(c.y as f64*sy) as i32,(c.w as f64*sx) as i32,(c.height as f64*sy) as i32,1);
+            // Queue child repaints after layout rather than synchronously painting
+            // the parent/children once for each individual MoveWindow.
+            MoveWindow(c.h,(c.x as f64*sx) as i32,(c.y as f64*sy) as i32,(c.w as f64*sx) as i32,(c.height as f64*sy) as i32,0);
+            InvalidateRect(c.h,ptr::null(),0);
         }
         InvalidateRect(h,ptr::null(),0);
     }
@@ -838,14 +843,60 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         }
         for i in LIGHT..=BEAUTIFUL{EnableWindow(get(i),(*APP).glass as i32);}
         text(PREVIEW,&format!("{} • {}",if (*APP).glass{"Liquid Glass"}else{tr("Обычный стиль","Звичайний стиль","Classic")},if (*APP).glass{quality_name((*APP).quality)}else{tr("Выключено","Вимкнено","Off")}));
-        for c in &(*APP).controls{ShowWindow(c.h,if c.group&group!=0{5}else{0});InvalidateRect(c.h,ptr::null(),0);}
+        // Hide the previous group first, then show only newly visible controls.
+        // Do not flash every control or redraw hidden groups on each tab change.
+        for c in &(*APP).controls{if c.group&group==0&&GetWindowLongPtrW(c.h,-16)&WS_VISIBLE as isize!=0{ShowWindow(c.h,0);}}
+        for c in &(*APP).controls{if c.group&group!=0&&GetWindowLongPtrW(c.h,-16)&WS_VISIBLE as isize==0{ShowWindow(c.h,8);}}
         layout((*APP).hwnd);
+    }
+    fn marker_rect(r:Rect,pos:f64)->Rect{
+        let sx=(r.right.max(1) as f64/1000.0).max(0.65);
+        let sy=(r.bottom.max(1) as f64/650.0).max(0.65);
+        let y=(pos*sy) as i32;
+        Rect{left:(5.0*sx) as i32,top:y,right:(11.0*sx) as i32,bottom:y+(49.0*sy) as i32}
+    }
+    // The moving accent is entirely outside the child controls. Repaint only
+    // the previous and next small rectangles, never the content panel.
+    unsafe fn move_marker(h:H,next:f64){
+        let old=(*APP).marker;
+        if old==next{return}
+        let mut r:Rect=mem::zeroed();GetClientRect(h,&mut r);
+        let before=marker_rect(r,old);let after=marker_rect(r,next);
+        (*APP).marker=next;
+        InvalidateRect(h,&before,0);InvalidateRect(h,&after,0);
+    }
+    unsafe fn tick_marker(h:H,elapsed:f64){
+        if !(*APP).animated||(*APP).guest{KillTimer(h,1);return;}
+        let t=(elapsed/0.28).clamp(0.0,1.0);
+        let e=1.0-(1.0-t).powi(3);
+        let next=(*APP).from+((*APP).to-(*APP).from)*e;
+        move_marker(h,next);
+        if t>=1.0{KillTimer(h,1);}
+    }
+    unsafe fn marker_smoke(h:H)->bool{
+        // Synthetic animation frame on a real Win32 window. Ensure the
+        // update region cannot cover child controls or the content panel.
+        select(h,102);
+        (*APP).animated=true;(*APP).from=108.0;(*APP).to=168.0;(*APP).marker=108.0;
+        KillTimer(h,1);
+        let child=get(GO_BACKEND);let visible=child!=0&&IsWindowVisible(child)!=0;
+        ValidateRect(h,ptr::null());if child!=0{ValidateRect(child,ptr::null());}
+        tick_marker(h,0.14);
+        let mut client:Rect=mem::zeroed();GetClientRect(h,&mut client);
+        let before=marker_rect(client,108.0);let after=marker_rect(client,(*APP).marker);
+        let mut dirty:Rect=mem::zeroed();
+        let bounded=GetUpdateRect(h,&mut dirty,0)!=0&&dirty.left>=before.left&&dirty.right<=after.right&&dirty.top>=before.top&&dirty.bottom<=after.bottom;
+        let child_clean=child!=0&&GetUpdateRect(child,ptr::null_mut(),0)==0;
+        let clips=GetWindowLongPtrW(h,-16)&WS_CLIPCHILDREN as isize!=0;
+        tick_marker(h,0.28);let final_pos=(*APP).marker==168.0;
+        UpdateWindow(h);
+        visible&&bounded&&child_clean&&clips&&final_pos
     }
     unsafe fn select(h:H,id:usize){
         if id==(*APP).tab{return;}if (*APP).worker.is_some()&&(102..=104).contains(&id){return;}clear_hover();
         (*APP).tab=id;if (101..=104).contains(&id){(*APP).last_system=id;}if (102..=104).contains(&id){let prev=(*APP).selected_hv;(*APP).selected_hv=id;if prev!=id{(*APP).lab_hv=0;text(HV_CAP,if id==102{"40"}else{"64"});text(HV_STATE,"");}}
         (*APP).from=(*APP).marker;(*APP).to=108.0+((id-TAB_FIRST) as f64)*60.0;(*APP).beginning=Instant::now();
-        if (*APP).animated{SetTimer(h,1,16,0);}else{(*APP).marker=(*APP).to;KillTimer(h,1);}
+        if (*APP).animated&&SetTimer(h,1,16,0)!=0{}else{move_marker(h,(*APP).to);KillTimer(h,1);}
         update_view();
     }
     fn palette(winter:bool)->(u32,u32,u32,u32){if winter{(rgb(12,25,38),rgb(13,34,40),rgb(28,49,61),rgb(96,211,178))}else{(rgb(15,23,39),rgb(12,19,32),rgb(24,36,57),rgb(100,217,244))}}
@@ -961,8 +1012,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                 FillRect(dc,&Rect{left:0,top:0,right:(266.0*sx) as i32,bottom:r.bottom},(*APP).side);
                 let icon_size=(42.0*sx.min(sy)) as i32;
                 if (*APP).icon!=0{DrawIconEx(dc,(22.0*sx) as i32,(27.0*sy) as i32,(*APP).icon,icon_size,icon_size,0,0,3);}
-                if !(*APP).guest{let y=((*APP).marker*sy) as i32;
-                FillRect(dc,&Rect{left:(5.0*sx) as i32,top:y,right:(11.0*sx) as i32,bottom:y+(49.0*sy) as i32},(*APP).accent);}
+                if !(*APP).guest{FillRect(dc,&marker_rect(r,(*APP).marker),(*APP).accent);}
                 if (*APP).winter&&!(*APP).guest&&(*APP).snow{
                     for i in 0..24u32{let x=(22+(i*73)%217) as f64*sx;let y=(506+(i*31+(*APP).snow_phase.wrapping_mul(1+i%3))%14) as f64*sy;let z=if i%3==0{3}else{2};
                         FillRect(dc,&Rect{left:x as i32,top:y as i32,right:x as i32+z,bottom:y as i32+z},(*APP).accent);}
@@ -991,7 +1041,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                     if id==GLASS{(*APP).glass=checked(GLASS);}else{(*APP).quality=id-LIGHT;}
                     if let Err(e)=store_glass((*APP).glass,(*APP).quality){message(h,&e.to_string());}update_view();
                 }else if id==ANIM||id==HOVER||id==WINTER||id==SNOW{
-                    if id==ANIM{(*APP).animated=checked(ANIM);let _=store_pref("rust-animation.txt",if (*APP).animated{"on"}else{"off"});if !(*APP).animated{KillTimer(h,1);(*APP).marker=(*APP).to;}}
+                    if id==ANIM{(*APP).animated=checked(ANIM);let _=store_pref("rust-animation.txt",if (*APP).animated{"on"}else{"off"});if !(*APP).animated{KillTimer(h,1);move_marker(h,(*APP).to);}}
                     if id==HOVER{clear_hover();(*APP).hover_anim=checked(HOVER);let _=store_pref("hover-animation.txt",if (*APP).hover_anim{"on"}else{"off"});}
                     if id==WINTER{(*APP).winter=checked(WINTER);let _=store_pref("theme.txt",if (*APP).winter{"winter"}else{"dark"});theme();}
                     if id==SNOW{(*APP).snow=checked(SNOW);let _=store_pref("snow-animation.txt",if (*APP).snow{"on"}else{"off"});update_snow();}
@@ -1004,7 +1054,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.join(mode((*APP).selected_hv));hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.3\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.4\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
@@ -1015,7 +1065,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             }
             WM_TIMER=>{
                 match w{
-                    1=>{let t=((*APP).beginning.elapsed().as_secs_f64()/0.28).min(1.0);let e=1.0-(1.0-t).powi(3);(*APP).marker=(*APP).from+((*APP).to-(*APP).from)*e;if t>=1.0{KillTimer(h,1);}InvalidateRect(h,ptr::null(),0);}
+                    1=>tick_marker(h,(*APP).beginning.elapsed().as_secs_f64()),
                     2=>drain_observer(),
                     3=>{let ids=(&mut (*APP).hover).tick(Instant::now());repaint_hover(ids);if !(&(*APP).hover).active(){KillTimer(h,3);}}
                     4=>{(*APP).snow_phase=(*APP).snow_phase.wrapping_add(1);let mut r:Rect=mem::zeroed();GetClientRect(h,&mut r);let s=r.bottom as f64/650.0;let area=Rect{left:0,top:(504.0*s)as i32,right:(r.right as f64*0.266)as i32,bottom:(521.0*s)as i32};InvalidateRect(h,&area,0);}
@@ -1045,7 +1095,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.3 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.4 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -1064,8 +1114,8 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             let original=(*APP).selected_hv;set_busy(true);select(h,if original==102{103}else{102});let pinned=(*APP).selected_hv==original;
             select(h,106);request_cancel();let cancelled=(*APP).cancel.as_ref().unwrap().load(Ordering::Relaxed);
             (*APP).worker=None;(*APP).cancel=None;(*APP).cancel_enabled=false;set_busy(false);
-            let hover_ok=crate::hover::self_test();let ok=cold&&reuse&&pinned&&cancelled&&hover_ok;
-            let _=fs::write(std::env::temp_dir().join("wsm-rust-ui-test.txt"),format!("Cold UI: {n} controls, {elapsed} ms; all tabs: {warm} controls; no duplicate controls: {reuse}; target pinned: {pinned}; cancel works: {cancelled}; rapid hover and final repaint: {hover_ok}; passed: {ok}"));
+            let hover_ok=crate::hover::self_test();let marker_ok=marker_smoke(h);let ok=cold&&reuse&&pinned&&cancelled&&hover_ok&&marker_ok;
+            let _=fs::write(std::env::temp_dir().join("wsm-rust-ui-test.txt"),format!("Cold UI: {n} controls, {elapsed} ms; all tabs: {warm} controls; no duplicate controls: {reuse}; target pinned: {pinned}; cancel works: {cancelled}; rapid hover and final repaint: {hover_ok}; sidebar-only repaint and visible controls: {marker_ok}; passed: {ok}"));
             DestroyWindow(h);std::process::exit(if ok{0}else{1});}
         if guest&&(native_lab_guest()||hyper_auto||native_app){
             if let Err(e)=guest_auto_observe(h,hyper_auto){log_add(Entry::new("WARNING",&format!("Automatic observer failed: {e}"),""));log_status(false);message(h,&format!("Automatic observer failed: {e}"));}
