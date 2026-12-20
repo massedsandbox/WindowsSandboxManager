@@ -282,13 +282,31 @@ impl Hv{
  // Export only a standalone, fully configured, stopped owned base; never
  // copy a differencing disk, active LAB session, or host physical disk.
  pub fn export_source(&self,p:&Profile)->R<PathBuf>{
-  if !p.ready||p.maintenance||p.lab||p.parent.is_some()||!p.snapshot.is_empty()||crate::install::pending(p){return Err("Export needs a ready standalone Windows profile with no checkpoint or pending installation".into())}
+  if !p.ready||p.maintenance||p.lab||p.parent.is_some()||!p.snapshot.is_empty()||crate::install::pending(p)||crate::install::auto_pending(p){return Err("Export needs a ready standalone Windows profile with no checkpoint or pending installation".into())}
   let vm=self.require_off(p)?;if !self.snapshots(p)?.is_empty(){return Err("Remove or reset checkpoints before exporting".into())}
   let disk=self.active_disk(p)?;if !same(&disk,&p.disk()){return Err("Owned base disk not verified".into())}
   self.verify_storage(&vm,&disk,&[])?;
   let xml=self.disk_info(&disk)?;
   if field(&xml,"Format")?!="3"||!matches!(field(&xml,"Type")?.as_str(),"2"|"3")||!field(&xml,"ParentPath")?.is_empty(){return Err("Export requires a standalone VHDX".into())}
   Ok(disk)
+ }
+ // Called only for the freshly created one-shot builder after KVP proof.
+ // Detach its *own* standalone disk. Never remove any other VM or disk.
+ pub fn detach_builder_disk(&self,p:&mut Profile)->R<PathBuf>{
+  if !p.folder.file_name().and_then(|x|x.to_str()).map(|x|x.starts_with("WSM-ImageBuilder-")).unwrap_or(false){return Err("Not a temporary image builder".into())}
+  let disk=self.export_source(p)?;
+  let vm=self.require_off(p)?;let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;
+  let files=r.list("HostResource")?;if files.len()!=1||!same(Path::new(&files[0]),&disk){return Err("Builder disk attachment mismatch".into())}
+  p.maintenance=true;p.save()?;
+  self.remove(vec![r])?;
+  self.standalone(&disk)?;
+  Ok(disk)
+ }
+ pub fn remove_empty_builder(&self,p:&Profile)->R<()>{
+  if !p.folder.file_name().and_then(|x|x.to_str()).map(|x|x.starts_with("WSM-ImageBuilder-")).unwrap_or(false)||!p.maintenance||!matches!(fs::symlink_metadata(p.disk()),Err(e) if e.kind()==std::io::ErrorKind::NotFound){return Err("Temporary VM cleanup blocked".into())}
+  let vm=self.identity(p)?;if vm.num("EnabledState")?!=3||!self.snapshots(p)?.is_empty(){return Err("Temporary VM not safely off".into())}
+  for r in self.resources(&vm,"Msvm_StorageAllocationSettingData")?{if !r.list("HostResource")?.is_empty(){return Err("Temporary VM still has media".into())}}
+  self.scope.method(&self.svc,"DestroySystem",vec![("AffectedSystem",Val::string(&vm.path()?)?)])?;Ok(())
  }
  pub fn active_disk(&self,p:&Profile)->R<PathBuf>{let vm=self.require_off(p)?;let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;let files=r.list("HostResource")?;if files.len()!=1{return Err("Ambiguous disk allocation".into())}let path=PathBuf::from(&files[0]);safe_file(&path)?;if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||!matches!(path.extension().and_then(|s|s.to_str()),Some("vhdx"|"avhdx")){return Err("Disk outside owned folder".into())}Ok(path)}
  pub fn all_vms_off(&self)->R<()>{
@@ -485,11 +503,80 @@ impl Hv{
   if vm.num("EnabledState")?!=3{return Ok(())}
   self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;
   if cancel.load(Ordering::Relaxed)||!console_visible(console.id(),&name){return Err("Setup cancelled or console closed; automatic power-on skipped".into())}
+  if setup.auto.is_some(){self.builder_kvp(p,true)?;}
   self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(2))])?;
+  if setup.auto.is_some(){
+   // First boot only: type Space into this VM's synthetic keyboard, never
+   // send keyboard events to the host desktop or other VMs.
+   for _ in 0..4{
+    if cancel.load(Ordering::Relaxed){return Err("Image builder cancelled".into())}
+    thread::sleep(Duration::from_millis(750));
+    let attempt=(||->R<()>{let k=one(self.identity(p)?.related("Msvm_Keyboard")?,"owned VM keyboard")?;self.scope.method(&k,"TypeKey",vec![("keyCode",Val::int(32))])?;Ok(())})();
+    if attempt.is_err(){report("DVD prompt may need Space inside VMConnect; automatic keyboard unavailable.".into());break}
+   }
+  }
   report("VM powered on. Wait for Windows Setup; no key is needed after the first reboot.".into());
   Ok(())
  }
+ // KVP can only be toggled for an off, application-owned builder VM.
+ fn builder_kvp(&self,p:&Profile,enabled:bool)->R<()>{
+  let vm=self.require_off(p)?;
+  if !crate::install::auto_pending(p)||p.lab||p.parent.is_some()||!p.snapshot.is_empty(){return Err("Not an isolated image-builder VM".into())}
+  if enabled{
+   if p.ready||p.maintenance||!self.snapshots(p)?.is_empty(){return Err("Builder must be new and unready".into())}
+   let setup=crate::install::read(p)?;self.verify_setup(p,&setup)?;
+  }
+  let cls="Msvm_KvpExchangeComponentSettingData";let r=one(self.resources(&vm,cls)?,cls)?;
+  let wanted=if enabled{2}else{3};
+  if r.num("EnabledState")?!=wanted{r.set("EnabledState",Val::int(wanted as i32))?;self.modify(&[&r])?;}
+  if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=wanted{return Err("Builder KVP state not verified".into())}Ok(())
+ }
+ pub fn abort_image_builder(&self,p:&Profile)->R<()>{
+  if !crate::install::auto_pending(p){return Err("Not a builder profile".into())}
+  self.stop(p,true)?;self.builder_kvp(p,false)
+ }
+ pub fn wait_image_builder(&self,p:&mut Profile,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
+  let wait=(||->R<()>{
+   let setup=crate::install::read(p)?;let token=setup.auto.ok_or("Missing builder token")?;
+   let start=Instant::now();let mut ready_at=None;let mut phase=String::new();let mut tick=0u32;
+   loop{
+    if cancel.load(Ordering::Relaxed){return Err("Image preparation cancelled".into())}
+    if start.elapsed()>Duration::from_secs(3*3600){return Err("Installation timed out; incomplete image preserved".into())}
+    if let Some(t)=ready_at{if Instant::now().duration_since(t)>Duration::from_secs(180){return Err("Guest did not shut down after Sysprep".into())}}
+    let vm=self.own(p)?;
+    match vm.num("EnabledState")?{
+     3=>{if ready_at.is_none(){return Err("VM stopped without verified successful Sysprep; not exporting".into())}break},
+     2=>{},32774 if ready_at.is_some()=>{thread::sleep(Duration::from_millis(500));continue},32770 if ready_at.is_none()=>{thread::sleep(Duration::from_millis(500));continue},_=>return Err("Unexpected setup VM state; not exporting".into())
+    }
+    self.basic()?;
+    if tick%3==0{
+     self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])?;
+     for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Unexpected network adapter in builder".into())}}
+     for (cls,expected) in [(Self::INTEGRATION[0],3),(Self::INTEGRATION[1],2)]{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=expected{return Err("Builder integration settings changed".into())}}
+     if !self.snapshots(p)?.is_empty(){return Err("Unexpected checkpoint".into())}
+     budget(p.used()?,p.budget)?;free(&p.folder,2*GB)?;
+    }
+    let kvp=one(vm.related("Msvm_KvpExchangeComponent")?,"owned VM KVP")?;
+    let items=kvp.list("GuestExchangeItems")?;
+    if let Some(next)=builder_status(&items,&token)?{
+     if next=="failed"{return Err("Guest edition/build check or Sysprep failed; image not ready".into())}
+     if next=="ready"&&ready_at.is_none(){ready_at=Some(Instant::now());}
+     if phase!=next{phase=next.to_owned();report(match next{"audit"=>"Windows installed; checking edition and preparing Sysprep…","sysprep"=>"Guest Sysprep is running…",_=>"Generalized image confirmed; waiting for clean guest shutdown…"} .into());}
+    }
+    if tick%15==0&&phase.is_empty(){report(format!("Waiting for installation inside Hyper-V • {} min • Cancel is available. Press Space in VMConnect if DVD prompt remains.",start.elapsed().as_secs()/60))}
+    tick=tick.wrapping_add(1);for _ in 0..10{if cancel.load(Ordering::Relaxed){return Err("Image preparation cancelled".into())}thread::sleep(Duration::from_millis(200));}
+   }
+   if cancel.load(Ordering::Relaxed){return Err("Image preparation cancelled".into())}
+   self.builder_kvp(p,false)?;
+   self.verify_setup(p,&crate::install::read(p)?)?;
+   self.finish_setup_inner(p)
+  })();
+  if let Err(e)=wait{let cleanup=if crate::install::auto_pending(p){self.abort_image_builder(p)}else{Ok(())};return Err(format!("{e} | Builder cleanup: {cleanup:?}"))}Ok(())
+ }
  pub fn finish_setup(&self,p:&mut Profile)->R<()>{
+  if crate::install::auto_pending(p){return Err("Automatic builder requires verified Sysprep completion; manual ready is blocked".into())}self.finish_setup_inner(p)
+ }
+ fn finish_setup_inner(&self,p:&mut Profile)->R<()>{
   let vm=self.require_off(p)?;let setup=crate::install::read(p)?;
   if p.maintenance||p.lab||!p.snapshot.is_empty(){return Err("Setup cannot be finalized".into())}
   self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])?;
@@ -508,6 +595,7 @@ impl Hv{
   if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||path.extension().and_then(|s|s.to_str())!=Some("avhdx"){return Err("LAB disk outside owned checkpoint".into())}
   self.lab_devices(&vm,&path,&[iso])?;for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Network adapter still present".into())}}for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Integration not disabled".into())}}if !p.lab||p.snapshot.is_empty()||one(self.snapshots(p)?,"lab checkpoint")?.text("InstanceID")?!=p.snapshot{return Err("Lab checkpoint not verified".into())}if vm.num("EnabledState")?==3{let active=self.active_disk(p)?;let xml=self.disk_info(&active)?;if same(&active,&p.disk())||field(&xml,"Type")?!="4"||!same(Path::new(&field(&xml,"ParentPath")?),&p.disk()){return Err("Isolated writable layer not verified".into())}}Ok(())}
  pub fn start(&self,p:&mut Profile,ram:u64,cpu:u64,net:bool,switch:&str,reset:bool,lab:bool,budget_:u64,cam:bool,mic:bool,files:bool,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
+  if crate::install::auto_pending(p){return Err("Interrupted image builder. Use emergency power off to disable KVP; do not start or mark this image ready.".into())}
   if p.maintenance{return Err("Incomplete maintenance/creation; inspect Hyper-V and files".into())}
   if crate::install::pending(p)&&!p.ready{
    if lab{return Err("Finish Windows installation first".into())}
@@ -563,3 +651,19 @@ pub fn field(xml:&str,k:&str)->R<String>{
  if let Some(j)=upp.find("<VALUE>"){let end=upp[j+7..].find("</VALUE>").ok_or("Invalid XML value")?+j+7;Ok(part[j+7..end].replace("&quot;","\"").replace("&apos;","'").replace("&lt;","<").replace("&gt;",">").replace("&amp;","&"))}else{Ok(String::new())}
 }
 pub fn run(name:&str,args:&[String],log:&Path)->R<String>{let o=Command::new(sys(name)?).args(args).creation_flags(0x08000000).output().map_err(err)?;let mut f=fs::OpenOptions::new().create(true).append(true).open(log).map_err(err)?;f.write_all(&o.stdout).map_err(err)?;f.write_all(&o.stderr).map_err(err)?;let txt=String::from_utf8_lossy(&o.stdout).into_owned();if !o.status.success(){return Err(format!("{name}: {:?}; log {}",o.status.code(),log.display()))}Ok(txt)}
+
+fn builder_status(items:&[String],token:&str)->R<Option<&'static str>>{
+ if items.len()>64||items.iter().any(|x|x.len()>8192){return Err("Unexpected KVP payload size".into())}
+ let mut found=None;
+ for item in items{if field(item,"Name").as_deref()!=Ok("WSMImageBuilder"){continue}
+  if found.is_some(){return Err("Duplicate image builder status".into())}
+  let value=field(item,"Data")?;
+  let Some(status)=value.strip_prefix(token).and_then(|x|x.strip_prefix(':'))else{continue};
+  found=Some(match status{"audit"=>"audit","sysprep"=>"sysprep","ready"=>"ready","failed"=>"failed",_=>return Err("Unexpected image builder status".into())});
+ }Ok(found)
+}
+pub fn builder_self_test()->bool{
+ let t="0123456789abcdef0123456789abcdef";
+ let item=|value:&str|format!(r#"<INSTANCE><PROPERTY NAME="Name"><VALUE>WSMImageBuilder</VALUE></PROPERTY><PROPERTY NAME="Data"><VALUE>{value}</VALUE></PROPERTY></INSTANCE>"#);
+ let good=item(&format!("{t}:ready"));builder_status(&[good.clone()],t)==Ok(Some("ready"))&&builder_status(&[good.clone()], "other")==Ok(None)&&builder_status(&[good.clone(),good],t).is_err()&&builder_status(&[item(&format!("{t}:unknown"))],t).is_err()&&builder_status(&[],t)==Ok(None)
+}

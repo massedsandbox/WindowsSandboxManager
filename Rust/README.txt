@@ -23,3 +23,26 @@ RC9: WSM Image Catalog is a lazy-loaded eighth tab with independent local per-ed
 RC10: Get VHDX from website checks a per-edition 8 KiB bounded HTTPS manifest on WSM GitHub Pages on demand; if the request fails, checks the same repository manifest at raw.githubusercontent.com. No redirects for manifest requests. Exact edition, x64, Gen 2, ready status, byte count and trusted publisher SHA-256 are required. If unavailable, no download or VM creation. Available metadata fills URL/hash and asks for VM preparation approval. Checks size and hash during existing streaming import; no host disk mount, no duplicate base, no guest startup. If UAC is required, repeat the site button in the elevated window. Actual ready VHDX URLs must be supplied by an authorized distributor; no Windows image hosted. C# unchanged.
 
 RC11: Experimental native MEGA public-file VHDX support. No MEGAcmd, external backend or new dependencies. Fixed official HTTPS API, strict MEGA storage host allowlist, capped metadata, Windows CNG AES-CTR in bounded buffers, full publisher SHA-256 on the decrypted image, exact size and disk reserve, no host mount. Up to two reconnects at the completed byte offset during the same operation, no quota bypass, cancel/failed partial cleanup; no persisted resume. No Windows images hosted. Live MEGA transfer and physical Hyper-V import not verified. Self-test includes NIST AES-CTR known-answer vector, split read, public-link and response parsing. C# unchanged.
+
+RC12 experimental WSM Image Builder (KVP)
+Catalog -> Windows 10 LTSC 2019 -> Build VHDX • KVP. Select the pinned
+Microsoft English x64 LTSC 2019 Evaluation ISO and a NEW output VHDX path
+on a fixed NTFS/ReFS disk. No host disk mounting, network, file shares, or
+clipboard/device redirection. Existing profiles are unchanged. A new
+VM is created on the destination volume; setup uses read-only DVDs.
+KVP is enabled temporarily ONLY in this trusted installer, never LAB.
+Guest script checks edition/build, runs Sysprep /generalize /oobe /quit,
+checks Windows image state, sends the per-build completion token and shuts
+down. No credentials or activation bypass. After proof and off-state, KVP
+is disabled, the DVDs are removed, dynamic VHDX compacted and detached;
+the original is renamed (not copied) to the chosen output and hashed.
+First boot requires OOBE. No exact size guarantee: setup reserve is about
+22 GiB for LTSC with 2 GiB RAM; the image may exceed 10 GiB. If the DVD
+keyboard method fails, press Space inside VMConnect. If cancelled, stop
+only the builder VM, disable KVP, preserve diagnostic files. If WSM is
+forcibly killed or the host crashes, open Hyper-V Manager, power off
+the exact temporary VM and disable Data Exchange in its Integration
+Services before any further use; incomplete images must not be uploaded.
+The destination folder is opened on success. Licensing: private use or
+redistribution only where authorized; no automatic public MEGA upload.
+Windows 11 automatic builder not yet supported (TPM/media validation).

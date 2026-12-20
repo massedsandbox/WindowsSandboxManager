@@ -3,6 +3,7 @@ use crate::wmi::R;
 use std::{ptr,io::Read};
 type H=isize;
 #[link(name="bcrypt")]extern "system"{
+ fn BCryptGenRandom(alg:H,out:*mut u8,len:u32,flags:u32)->i32;
  fn BCryptOpenAlgorithmProvider(alg:*mut H,id:*const u16,implementation:*const u16,flags:u32)->i32;
  fn BCryptCloseAlgorithmProvider(alg:H,flags:u32)->i32;
  fn BCryptCreateHash(alg:H,hash:*mut H,obj:*mut u8,objlen:u32,secret:*const u8,secretlen:u32,flags:u32)->i32;
@@ -11,6 +12,7 @@ type H=isize;
  fn BCryptDestroyHash(hash:H)->i32;
 }
 fn check(n:i32)->R<()>{if n<0{Err(format!("CNG error 0x{:08x}",n as u32))}else{Ok(())}}
+pub fn random_token()->R<String>{let mut b=[0u8;16];unsafe{check(BCryptGenRandom(0,b.as_mut_ptr(),16,2))?;}Ok(hex(&b))}
 pub struct Sha(H);
 struct Hash(H);
 impl Drop for Sha{fn drop(&mut self){unsafe{BCryptCloseAlgorithmProvider(self.0,0);}}}

@@ -31,6 +31,19 @@ fn source(mode:&str)->R<(&'static str,u64,&'static str)>{match mode{
  "win10"=>Ok(("https://software-download.microsoft.com/download/sg/17763.107.101029-1455.rs5_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso",4056193024,"668fe1af70c2f7416328aee3a0bb066b12dc6bbd2576f40f812b95741e18bc3a")),
  "win11-21h2"=>Ok(("https://software-download.microsoft.com/download/sg/22000.194.210913-1444.co_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",5004828672,"e8b1d2a1a85a09b4bf6154084a8be8e3c814894a15a7bcf3e8e63fcfa9a528cb")),
  "win11"=>Ok(("https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",0,"")),_=>Err("Invalid edition".into())}}
+// Read-only pin check on an immutable, user-selected ISO. Keep this file
+// handle alive throughout installation to deny writes/deletion by other processes.
+pub fn lock_builder_iso(path:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<fs::File>{
+ use std::os::windows::fs::OpenOptionsExt;
+ let (_,size,hash)=source("win10")?;
+ if hyper::safe_file(path)?.len()!=size{return Err("Automatic builder requires the exact Microsoft Windows 10 LTSC 2019 x64 English Evaluation ISO (pinned size and SHA-256). Use regular ISO installation for other media.".into())}
+ let mut file=fs::OpenOptions::new().read(true).share_mode(1).open(path).map_err(err)?;
+ let mut buf=vec![0;1024*1024];let mut last=Instant::now();
+ let actual=crate::crypto::hex(&crate::crypto::Sha::new()?.reader_progress(&mut file,&mut buf,&mut |n|{
+  stopped(cancel)?;if last.elapsed().as_millis()>=500{report(format!("Verifying trusted LTSC ISO: {:.1}%",100.0*n as f64/size as f64));last=Instant::now()}Ok(())
+ })?);
+ if actual!=hash||file.metadata().map_err(err)?.len()!=size{return Err("ISO SHA-256 mismatch; no VM created".into())}Ok(file)
+}
 pub fn official_iso_link(mode:&str)->R<&'static str>{source(mode).map(|(url,_,_)|url)}
 unsafe fn header(req:H,kind:u32)->R<String>{let mut p=[0u16;8192];let mut bytes=(p.len()*2)as u32;ok(WinHttpQueryHeaders(req,kind,ptr::null(),p.as_mut_ptr().cast(),&mut bytes,ptr::null_mut()))?;Ok(String::from_utf16_lossy(&p[..p.iter().position(|&x|x==0).unwrap_or(p.len())]))}
 // Fixed catalog endpoints only. Bounded in memory, no redirects, no files, no credentials.
