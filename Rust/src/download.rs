@@ -60,6 +60,30 @@ pub fn reuse_pinned(mode:&str,base:&Path,reserve:u64,report:&dyn Fn(String),canc
  }
  Ok(None)
 }
+// Previously downloaded catalog files are reused only after a complete
+// SHA-256 recheck; the source log is a cheap candidate filter, not authority.
+pub fn reuse_vhdx(base:&Path,hash:&str,ram:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<Option<PathBuf>>{
+ if !valid_hash(hash){return Err("Invalid VHDX digest".into())}
+ let hash=hash.to_ascii_lowercase();hyper::safe_dir(base)?;
+ let mut candidates=0;let mut buf=Vec::new();
+ for entry in fs::read_dir(base).map_err(err)?.take(256).flatten(){
+  stopped(cancel)?;let dir=entry.path();let log=dir.join("source.txt");let path=dir.join("image.vhdx");
+  if hyper::safe_file(&log).map(|m|m.len()<=8192)!=Ok(true){continue}
+  let Ok(s)=fs::read_to_string(&log)else{continue};
+  if !s.lines().any(|l|l==format!("SHA-256: {hash}")){continue}
+  let Ok(m)=hyper::safe_file(&path)else{continue};
+  if m.len()<1024*1024||m.len()>128*GB{continue}
+  if candidates>=4{break}candidates+=1;
+  let keep=ram.checked_mul(1048576).and_then(|x|x.checked_add(2*GB)).ok_or("Size overflow")?;
+  hyper::free(base,keep)?;hyper::budget(hyper::size(&path)?.checked_add(keep).ok_or("Size overflow")?,budget)?;
+  let mut f=fs::File::open(&path).map_err(err)?;let mut magic=[0;8];f.read_exact(&mut magic).map_err(err)?;if !vhdx_magic(&magic){continue}f.seek(SeekFrom::Start(0)).map_err(err)?;
+  if buf.is_empty(){buf.resize(1024*1024,0);}
+  report("Rechecking previously downloaded VHDX; no duplicate download…".into());let mut seen=0;let mut last=Instant::now();
+  let digest=crate::crypto::hex(&crate::crypto::Sha::new()?.reader_progress(&mut f,&mut buf,&mut |n|{stopped(cancel)?;seen=n;if last.elapsed().as_millis()>=500{report(format!("Cached VHDX SHA-256 {:.1}%",100.0*n as f64/m.len() as f64));last=Instant::now();}Ok(())})?);
+  if seen==m.len()&&digest==hash{stopped(cancel)?;return Ok(Some(path))}
+ }
+ Ok(None)
+}
 pub fn custom(url:&str,hash:&str,ext:&str,mode:&str,folder:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  validate_custom(url,hash)?;if !matches!(ext,"vhdx"|"wim"|"esd"){return Err("Unknown file format".into())}
  get_inner(url,0,&hash.to_ascii_lowercase(),ext,false,mode,folder,0,0,report,cancel)
@@ -77,7 +101,7 @@ fn iso_magic(bytes:&[u8])->bool{
 fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str,folder:&Path,reserve:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  let mut u=start.to_owned();let original=parse_url(start,microsoft)?.0.to_ascii_lowercase();let part=folder.join(format!("image.{ext}.part"));let dest=folder.join(format!("image.{ext}"));let mut own_part=false;
  let result=(||unsafe{
- let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.8").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
+ let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.9").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
  for _ in 0..8{stopped(cancel)?;let (host,path)=parse_url(&u,microsoft)?;if !microsoft&&!host.eq_ignore_ascii_case(&original){return Err("Cross-host redirect rejected. Use the final HTTPS address from the trusted publisher.".into())}
  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
  // WINHTTP_OPTION_REDIRECT_POLICY_NEVER: manually validate every hop.

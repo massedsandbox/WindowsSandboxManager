@@ -279,6 +279,17 @@ impl Hv{
   self.scope.method(&svc,"DestroySnapshot",vec![("AffectedSnapshot",Val::string(&s.path()?)?)])?;
   if !self.snapshots(p)?.is_empty()||!same(&self.active_disk(p)?,&p.disk()){return Err("Restoration not verified; start blocked".into())}p.snapshot.clear();p.lab=false;p.save()
  }
+ // Export only a standalone, fully configured, stopped owned base; never
+ // copy a differencing disk, active LAB session, or host physical disk.
+ pub fn export_source(&self,p:&Profile)->R<PathBuf>{
+  if !p.ready||p.maintenance||p.lab||p.parent.is_some()||!p.snapshot.is_empty()||crate::install::pending(p){return Err("Export needs a ready standalone Windows profile with no checkpoint or pending installation".into())}
+  let vm=self.require_off(p)?;if !self.snapshots(p)?.is_empty(){return Err("Remove or reset checkpoints before exporting".into())}
+  let disk=self.active_disk(p)?;if !same(&disk,&p.disk()){return Err("Owned base disk not verified".into())}
+  self.verify_storage(&vm,&disk,&[])?;
+  let xml=self.disk_info(&disk)?;
+  if field(&xml,"Format")?!="3"||!matches!(field(&xml,"Type")?.as_str(),"2"|"3")||!field(&xml,"ParentPath")?.is_empty(){return Err("Export requires a standalone VHDX".into())}
+  Ok(disk)
+ }
  pub fn active_disk(&self,p:&Profile)->R<PathBuf>{let vm=self.require_off(p)?;let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;let files=r.list("HostResource")?;if files.len()!=1{return Err("Ambiguous disk allocation".into())}let path=PathBuf::from(&files[0]);safe_file(&path)?;if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||!matches!(path.extension().and_then(|s|s.to_str()),Some("vhdx"|"avhdx")){return Err("Disk outside owned folder".into())}Ok(path)}
  pub fn all_vms_off(&self)->R<()>{
   let mut rows=Vec::new();

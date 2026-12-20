@@ -1,0 +1,42 @@
+{
+  "schema": "wsm-image-catalog-1",
+  "notice": "Official ISO references only. No Microsoft Windows VHDX is hosted by WSM. Ready VHDX requires authorized storage and publisher SHA-256; exact guest build must be verified after boot. Historical ISO links may expire.",
+  "images": [
+    {
+      "id": "win10",
+      "name": "Windows 10 LTSC 2019",
+      "architecture": "x64",
+      "hyperv_generation": 2,
+      "official_iso": {
+        "url": "https://software-download.microsoft.com/download/sg/17763.107.101029-1455.rs5_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso",
+        "bytes": 4056193024,
+        "sha256": "668fe1af70c2f7416328aee3a0bb066b12dc6bbd2576f40f812b95741e18bc3a"
+      },
+      "ready_vhdx": null
+    },
+    {
+      "id": "win11",
+      "name": "Windows 11 Enterprise",
+      "architecture": "x64",
+      "hyperv_generation": 2,
+      "official_iso": {
+        "url": "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",
+        "bytes": null,
+        "sha256": null
+      },
+      "ready_vhdx": null
+    },
+    {
+      "id": "win11-21h2",
+      "name": "Windows 11 21H2",
+      "architecture": "x64",
+      "hyperv_generation": 2,
+      "official_iso": {
+        "url": "https://software-download.microsoft.com/download/sg/22000.194.210913-1444.co_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",
+        "bytes": 5004828672,
+        "sha256": "e8b1d2a1a85a09b4bf6154084a8be8e3c814894a15a7bcf3e8e63fcfa9a528cb"
+      },
+      "ready_vhdx": null
+    }
+  ]
+}
