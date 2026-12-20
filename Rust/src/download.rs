@@ -32,7 +32,7 @@ fn source(mode:&str)->R<(&'static str,u64,&'static str)>{match mode{
  "win11-21h2"=>Ok(("https://software-download.microsoft.com/download/sg/22000.194.210913-1444.co_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",5004828672,"e8b1d2a1a85a09b4bf6154084a8be8e3c814894a15a7bcf3e8e63fcfa9a528cb")),
  "win11"=>Ok(("https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",0,"")),_=>Err("Invalid edition".into())}}
 unsafe fn header(req:H,kind:u32)->R<String>{let mut p=[0u16;8192];let mut bytes=(p.len()*2)as u32;ok(WinHttpQueryHeaders(req,kind,ptr::null(),p.as_mut_ptr().cast(),&mut bytes,ptr::null_mut()))?;Ok(String::from_utf16_lossy(&p[..p.iter().position(|&x|x==0).unwrap_or(p.len())]))}
-pub fn get(mode:&str,folder:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{let (start,expected,hash)=source(mode)?;get_inner(start,expected,hash,"iso",true,mode,folder,0,0,report,cancel)}
+pub fn get(mode:&str,folder:&Path,reserve:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{let (start,expected,hash)=source(mode)?;get_inner(start,expected,hash,"iso",true,mode,folder,reserve,0,report,cancel)}
 pub fn custom(url:&str,hash:&str,ext:&str,mode:&str,folder:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  validate_custom(url,hash)?;if !matches!(ext,"vhdx"|"wim"|"esd"){return Err("Unknown file format".into())}
  get_inner(url,0,&hash.to_ascii_lowercase(),ext,false,mode,folder,0,0,report,cancel)
@@ -42,10 +42,15 @@ pub fn for_vm(url:&str,hash:&str,mode:&str,folder:&Path,ram:u64,budget:u64,repor
  validate_custom(url,hash)?;get_inner(url,0,&hash.to_ascii_lowercase(),"vhdx",false,mode,folder,ram*1048576+2*GB,budget,report,cancel)
 }
 fn vhdx_magic(bytes:&[u8])->bool{bytes.starts_with(b"vhdxfile")}
+// Recognize optical image descriptors without mounting or invoking a parser.
+fn iso_magic(bytes:&[u8])->bool{
+ bytes.chunks_exact(2048).skip(16).take(16).any(|s|
+ matches!(&s[1..6],b"CD001"|b"BEA01"|b"NSR02"|b"NSR03"))
+}
 fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str,folder:&Path,reserve:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  let mut u=start.to_owned();let original=parse_url(start,microsoft)?.0.to_ascii_lowercase();let part=folder.join(format!("image.{ext}.part"));let dest=folder.join(format!("image.{ext}"));let mut own_part=false;
  let result=(||unsafe{
- let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.4").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
+ let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.5").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
  for _ in 0..8{stopped(cancel)?;let (host,path)=parse_url(&u,microsoft)?;if !microsoft&&!host.eq_ignore_ascii_case(&original){return Err("Cross-host redirect rejected. Use the final HTTPS address from the trusted publisher.".into())}
  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
  // WINHTTP_OPTION_REDIRECT_POLICY_NEVER: manually validate every hop.
@@ -54,18 +59,23 @@ fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str
  let status=header(r.0,19)?.parse::<u32>().map_err(err)?;if (300..400).contains(&status){let location=header(r.0,33)?;let next=if location.starts_with('/')&&!location.starts_with("//"){format!("https://{host}{location}")}else{location};parse_url(&next,microsoft)?;u=next;continue;}
  if status!=200{return Err(format!("HTTP {status}; link may have expired"))}
  let n=header(r.0,5)?.parse::<u64>().map_err(err)?;let content=header(r.0,1).unwrap_or_default().to_ascii_lowercase();let max=if ext=="vhdx"{128*GB}else{15*GB};let min=if microsoft{2*GB}else{1024*1024};if n<min||n>max||content.contains("text/")||content.contains("html")||content.contains("json")||(expected>0&&n!=expected){return Err("Server did not return an expected image with known bounded size".into())}
- if reserve>0{hyper::budget(n.checked_add(reserve).ok_or("Image size overflow")?,budget)?;}
- hyper::free(folder,n+if ext=="vhdx"{reserve.max(GB)}else if mode=="win10"{20*GB}else{30*GB})?;
+ if ext=="vhdx"&&reserve>0{hyper::budget(n.checked_add(reserve).ok_or("Image size overflow")?,budget)?;}
+ let keep=if reserve>0{reserve}else if ext=="vhdx"{GB}else if mode=="win10"{20*GB}else{30*GB};
+ hyper::free(folder,n.checked_add(keep).ok_or("Image size overflow")?)?;
+ report(format!("Downloading {} • {:.2} GiB • host reserve {:.1} GiB",ext.to_ascii_uppercase(),n as f64/GB as f64,keep as f64/GB as f64));
  let mut out=fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(err)?;own_part=true;let mut buf=vec![0u8;1024*1024];let start=Instant::now();let mut last=Instant::now();let mut received=0u64;
- loop{stopped(cancel)?;let mut read=0;ok(WinHttpReadData(r.0,buf.as_mut_ptr().cast(),buf.len() as u32,&mut read))?;if read==0{break;}received+=read as u64;if received>n{return Err("Download exceeded declared size".into())}out.write_all(&buf[..read as usize]).map_err(err)?;if last.elapsed().as_millis()>=500{report(format!("{} {:.1}% • {:.1} MiB/s • {:.2}/{:.2} GiB",ext.to_ascii_uppercase(),100.0*received as f64/n as f64,received as f64/1048576.0/start.elapsed().as_secs_f64().max(0.01),received as f64/GB as f64,n as f64/GB as f64));last=Instant::now();}}
+ loop{stopped(cancel)?;let mut read=0;ok(WinHttpReadData(r.0,buf.as_mut_ptr().cast(),buf.len() as u32,&mut read))?;if read==0{break;}received+=read as u64;if received>n{return Err("Download exceeded declared size".into())}out.write_all(&buf[..read as usize]).map_err(err)?;if last.elapsed().as_millis()>=500{hyper::free(folder,(n-received).checked_add(keep).ok_or("Image size overflow")?)?;report(format!("{} {:.1}% • {:.1} MiB/s • {:.2}/{:.2} GiB",ext.to_ascii_uppercase(),100.0*received as f64/n as f64,received as f64/1048576.0/start.elapsed().as_secs_f64().max(0.01),received as f64/GB as f64,n as f64/GB as f64));last=Instant::now();}}
  if received!=n{return Err("Download incomplete".into())}out.sync_all().map_err(err)?;drop(out);stopped(cancel)?;
  report("Verifying SHA-256…".into());let sha=crate::crypto::Sha::new()?;let mut f=fs::File::open(&part).map_err(err)?;
  if ext=="vhdx"{let mut magic=[0;8];f.read_exact(&mut magic).map_err(err)?;if !vhdx_magic(&magic){return Err("Downloaded file is not a VHDX (ZIP, VHD and HTML are not accepted)".into())}f.seek(SeekFrom::Start(0)).map_err(err)?;}
  let mut last=Instant::now();let digest=crate::crypto::hex(&sha.reader_progress(&mut f,&mut buf,&mut |bytes|{stopped(cancel)?;if last.elapsed().as_millis()>=500{report(format!("SHA-256 {:.1}% • {:.2}/{:.2} GiB",100.0*bytes as f64/n as f64,bytes as f64/GB as f64,n as f64/GB as f64));last=Instant::now();}Ok(())})?);drop(f);stopped(cancel)?;
  if !hash.is_empty()&&digest!=hash{return Err("SHA-256 mismatch; file rejected".into())}
+ if ext=="iso"{let mut file=fs::File::open(&part).map_err(err)?;let mut head=vec![0;32*2048];file.read_exact(&mut head).map_err(err)?;if !iso_magic(&head){return Err("Downloaded file is not an ISO/UDF image".into())}}
+ stopped(cancel)?;hyper::free(folder,keep)?;
  // Store only the host and digest, not a signed URL or query credentials.
- fs::write(folder.join("source.txt"),format!("Source host: {original}\nBytes: {n}\nSHA-256: {digest}\n")).map_err(err)?;if dest.exists(){return Err("Output already exists".into())}fs::rename(&part,&dest).map_err(err)?;return Ok(dest)
+ let mut log=fs::OpenOptions::new().write(true).create_new(true).open(folder.join("source.txt")).map_err(err)?;
+ log.write_all(format!("Source host: {original}\nBytes: {n}\nSHA-256: {digest}\nPinned digest checked: {}\n",!hash.is_empty()).as_bytes()).map_err(err)?;drop(log);if dest.exists(){return Err("Output already exists".into())}fs::rename(&part,&dest).map_err(err)?;return Ok(dest)
  }Err("Too many redirects".into())
  })();if result.is_err()&&own_part{let _=fs::remove_file(part);}result
 }
-pub fn self_test()->bool{vhdx_magic(b"vhdxfile")&&!vhdx_magic(b"PK\x03\x04")&&!vhdx_magic(b"vhdx")&&parse_url("https://software-download.microsoft.com/download/file.iso",true).is_ok()&&parse_url("https://microsoft.com.evil.example/a",true).is_err()&&parse_url("https://microsoft.com@evil.example/a",false).is_err()&&parse_url("http://microsoft.com/a",false).is_err()&&validate_custom("https://example.com/image.vhdx",&"a".repeat(64)).is_ok()&&validate_custom("https://example.com/image.vhdx","bad").is_err()}
+pub fn self_test()->bool{let mut optical=vec![0;32*2048];if iso_magic(&optical){return false}optical[16*2048+1..16*2048+6].copy_from_slice(b"CD001");if !iso_magic(&optical)||iso_magic(b"<!DOCTYPE html>"){return false}vhdx_magic(b"vhdxfile")&&!vhdx_magic(b"PK\x03\x04")&&!vhdx_magic(b"vhdx")&&parse_url("https://software-download.microsoft.com/download/file.iso",true).is_ok()&&parse_url("https://microsoft.com.evil.example/a",true).is_err()&&parse_url("https://microsoft.com@evil.example/a",false).is_err()&&parse_url("http://microsoft.com/a",false).is_err()&&validate_custom("https://example.com/image.vhdx",&"a".repeat(64)).is_ok()&&validate_custom("https://example.com/image.vhdx","bad").is_err()}

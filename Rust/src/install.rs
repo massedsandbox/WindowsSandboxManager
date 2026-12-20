@@ -58,12 +58,26 @@ pub fn read(p:&Profile)->R<Setup>{
  Ok(Setup{source,helper})
 }
 fn cancelled(c:&AtomicBool)->R<()>{if c.load(Ordering::Relaxed){Err("Preparation cancelled. Existing files and any incomplete VM were preserved.".into())}else{Ok(())}}
+// Conservative host-side deployment reserve. The installer itself is counted
+// separately; all estimates are preflight thresholds, not a storage guarantee.
+fn requirements(mode:&str,capacity:u64,fixed:bool,ram:u64)->R<(u64,u64)>{
+ let guest=if fixed{capacity}else{match mode{"win10"=>16*GB,"win11"|"win11-21h2"=>24*GB,_=>return Err("Invalid Windows profile".into())}};
+ let ram=ram.checked_mul(1048576).ok_or("RAM overflow")?;
+ let budget=guest.checked_add(ram).and_then(|x|x.checked_add(2*GB)).ok_or("Storage reserve overflow")?;
+ let free=budget.checked_add(2*GB).ok_or("Storage reserve overflow")?;
+ Ok((free,budget))
+}
+pub fn preflight(mode:&str,folder:&Path,capacity:u64,budget:u64,fixed:bool,ram:u64)->R<u64>{
+ let (free,estimated)=requirements(mode,capacity,fixed,ram)?;
+ hyper::budget(estimated,budget)?;
+ hyper::free(folder,free)?;
+ Ok(free)
+}
 pub fn prepare(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:u64,fixed:bool,ram:u64,cpu:u64,official:bool,report:&dyn Fn(String),cancel:&AtomicBool)->R<Profile>{
  let meta=hyper::safe_file(source)?;if source.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("iso"))!=Some(true){return Err("Use a bootable Windows x64 ISO; WIM/ESD alone cannot boot Hyper-V".into())}
  let src=source.to_str().ok_or("Invalid ISO path")?;if src.contains(['\n','\r'])||meta.len()<64*1024*1024{return Err("Invalid installation ISO".into())}
  cancelled(cancel)?;
- hyper::free(&folder,if fixed{capacity+4*GB}else{if mode=="win10"{20*GB}else{30*GB}})?;
- hyper::budget(if fixed{capacity+ram*1048576+2*GB}else{if mode=="win10"{16*GB}else{24*GB}},budget)?;
+ preflight(mode,&folder,capacity,budget,fixed,ram)?;
  // Known historical official English ISO downloads select the first image.
  // Custom/unpinned media leaves edition selection in the guest Setup UI.
  let auto=official&&matches!(mode,"win10"|"win11-21h2");
@@ -104,6 +118,7 @@ pub fn finish(p:&Profile)->R<()>{
 }
 pub fn self_test()->bool{
  let a=answer(Some(1),true);let b=answer(None,false);
+ if requirements("win10",40*GB,false,2048)!=Ok((22*GB,20*GB))||requirements("win11",64*GB,true,4096)!=Ok((72*GB,70*GB))||requirements("invalid",40*GB,false,2048).is_ok()||requirements("win10",40*GB,false,u64::MAX).is_ok(){return false}
  if !a.contains("<WillWipeDisk>false</WillWipeDisk>")||a.contains("WillWipeDisk>true")||!a.contains("<Compact>true</Compact>")||!a.contains("/IMAGE/INDEX")||b.contains("/IMAGE/INDEX")||a.contains("Password")||a.contains("Bypass"){return false}
  let Ok(i)=iso("AUTOUNATTEND.XML",a.as_bytes())else{return false};
  i.len()%S==0&&&i[16*S+1..16*S+6]==b"CD001"&&i[17*S]==255&&i[20*S..21*S].windows(18).any(|v|v==b"AUTOUNATTEND.XML;1")&&&i[21*S..21*S+a.len()]==a.as_bytes()
