@@ -527,7 +527,7 @@ mod win {
         let setup_pending=!busy&&(102..=104).contains(&(*APP).tab)&&Profile::load(mode((*APP).selected_hv)).map(|p|!p.ready&&install::pending(&p)).unwrap_or(false);
         text(CANCEL_WORK,if setup_pending{tr("Прервать установку VM","Перервати встановлення VM","Stop VM setup")}else if cancelling{tr("Ожидание остановки…","Очікуємо зупинку…","Cancelling…")}else{tr("Отмена подготовки","Скасувати підготовку","Cancel preparation")});
         EnableWindow(get(CANCEL_WORK),(setup_pending||(busy&&(*APP).cancel_enabled&&!cancelling)) as i32);
-        if !(*APP).last_status.is_empty(){
+        if !(&(*APP).last_status).is_empty(){
             if (*APP).operation_target==(*APP).selected_hv{text(HV_STATE,&(*APP).last_status);}
             text(TOOL_STATUS,&(*APP).last_status);
         }
@@ -801,10 +801,10 @@ mod win {
             let target=(*APP).selected_hv;
             if let Ok(p)=Profile::load(mode(target)){
                 if install::pending(&p)&&!p.ready{text(GO_BACKEND,tr("Продолжить установку","Продовжити встановлення","Resume Windows setup"));}
-                if (*APP).operation_target!=target||(*APP).last_status.is_empty(){
+                if (*APP).operation_target!=target||(&(*APP).last_status).is_empty(){
                     text(HV_STATE,if p.maintenance{tr("Незавершённая подготовка. Проверьте Hyper-V и папку VM.","Незавершена підготовка. Перевірте Hyper-V та папку VM.","Incomplete preparation. Inspect Hyper-V and the VM folder.")}else if p.ready{tr("Профиль готов. Нажмите «Обновить статус» для проверки VM.","Профіль готовий. Натисніть «Оновити статус» для перевірки VM.","Profile ready. Refresh status to check VM state.")}else{tr("Завершите установку в госте, выключите VM и отметьте готовой.","Завершіть встановлення в гості, вимкніть VM і позначте готовою.","Complete setup in the guest, power off and mark ready.")});
                 }
-            }else if (*APP).operation_target!=target||(*APP).last_status.is_empty(){
+            }else if (*APP).operation_target!=target||(&(*APP).last_status).is_empty(){
                 text(HV_STATE,tr("Выберите установку ISO или импорт VHDX. Существующие файлы защищены от перезаписи.","Оберіть встановлення ISO або імпорт VHDX. Наявні файли захищені від перезапису.","Choose ISO setup or VHDX import. Existing files are protected from overwrite."));
             }
         }
