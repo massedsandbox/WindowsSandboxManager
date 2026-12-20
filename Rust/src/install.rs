@@ -62,8 +62,17 @@ fn auto_answer()->String{
 <settings pass="oobeSystem"><component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><Reseal><Mode>Audit</Mode></Reseal></component></settings>
 <settings pass="auditUser"><component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><RunAsynchronous><RunAsynchronousCommand wcm:action="add"><Order>1</Order><Path>cmd.exe /d /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\WSMFINAL.CMD start "" %d:\WSMFINAL.CMD</Path></RunAsynchronousCommand></RunAsynchronous></component></settings></unattend>"#)
 }
-fn final_script(token:&str)->String{
- format!(r#"@echo off
+fn builder_spec(mode:&str)->R<(&'static str,&'static str,&'static str)>{
+ match mode{
+  "win10"=>Ok(("Windows 10 LTSC 2019","17763","EnterpriseSEval")),
+  "win11-21h2"=>Ok(("Windows 11 21H2","22000","EnterpriseEval")),
+  "win11"=>Ok(("Windows 11 26H2","26300","EnterpriseEval")),
+  _=>Err("Unsupported builder profile".into())
+ }
+}
+fn final_script(mode:&str,token:&str)->R<String>{
+ let (_,build,edition)=builder_spec(mode)?;
+ Ok(format!(r#"@echo off
 setlocal
 set "KVP=HKLM\SOFTWARE\Microsoft\Virtual Machine\Guest"
 set "CV=HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
@@ -72,24 +81,30 @@ reg add "%KVP%" /v WSMImageBuilder /t REG_SZ /d {token}:audit /f >nul || exit /b
 rem Audit settings must finish before Sysprep runs.
 ping -n 61 127.0.0.1 >nul
 if /i not "%PROCESSOR_ARCHITECTURE%"=="AMD64" goto failed
-reg query "%CV%" /v CurrentBuildNumber | findstr /r /c:"17763$" >nul || goto failed
-reg query "%CV%" /v EditionID | findstr /i /r /c:"EnterpriseSEval$" >nul || goto failed
+reg query "%CV%" /v CurrentBuildNumber | findstr /r /c:"{build}$" >nul || goto failed
+reg query "%CV%" /v EditionID | findstr /i /r /c:"{edition}$" >nul || goto failed
+rem Do not export a disk bound to the temporary VM TPM; never alter BitLocker policy.
+manage-bde.exe -status %SystemDrive% | findstr /i /c:"Fully Decrypted" >nul || goto encrypted
 reg add "%KVP%" /v WSMImageBuilder /t REG_SZ /d {token}:sysprep /f >nul || goto failed
 rem Re-trim only the guest system volume before offline pretrimmed compaction.
 defrag.exe %SystemDrive% /L >nul 2>&1
 start "" /wait "%WINDIR%\System32\Sysprep\Sysprep.exe" /generalize /oobe /quit /quiet /mode:vm /unattend:"%~dp0FINAL.XML"
 if errorlevel 1 goto failed
 reg query "%STATE%" /v ImageState | findstr /c:"IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE" >nul || goto failed
+manage-bde.exe -status %SystemDrive% | findstr /i /c:"Fully Decrypted" >nul || goto encrypted
 reg add "%KVP%" /v WSMImageBuilder /t REG_SZ /d {token}:ready /f >nul || goto failed
 rem Leave time for the host to observe successful generalization, then cleanly shut down.
 ping -n 61 127.0.0.1 >nul
 reg delete "%KVP%" /v WSMImageBuilder /f >nul
 shutdown.exe /s /t 0
 exit /b 0
+:encrypted
+reg add "%KVP%" /v WSMImageBuilder /t REG_SZ /d {token}:encrypted /f >nul
+exit /b 1
 :failed
 reg add "%KVP%" /v WSMImageBuilder /t REG_SZ /d {token}:failed /f >nul
 exit /b 1
-"#).replace("\n","\r\n")
+"#).replace("\n","\r\n"))
 }
 pub fn auto_pending(p:&Profile)->bool{match fs::symlink_metadata(p.folder.join("image-builder.txt")){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true}}
 fn token(p:&Profile)->R<Option<String>>{
@@ -98,8 +113,8 @@ fn token(p:&Profile)->R<Option<String>>{
  let t=fs::read_to_string(path).map_err(err)?;
  if t.len()!=32||!t.bytes().all(|x|x.is_ascii_hexdigit()){return Err("Invalid image builder token".into())}Ok(Some(t))
 }
-fn auto_helper(token:&str)->R<Vec<u8>>{
- let xml=auto_answer();let cmd=final_script(token);
+fn auto_helper(mode:&str,token:&str)->R<Vec<u8>>{
+ let xml=auto_answer();let cmd=final_script(mode,token)?;
  iso_files(&[("AUTOUNATTEND.XML",xml.as_bytes()),("WSMFINAL.CMD",cmd.as_bytes()),("FINAL.XML",FINAL_ANSWER.as_bytes())])
 }
 pub struct Setup{pub source:PathBuf,pub helper:PathBuf,pub auto:Option<String>}
@@ -113,7 +128,7 @@ pub fn read(p:&Profile)->R<Setup>{
  if source.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("iso"))!=Some(true)||m.len().to_string()!=a[3]||m.last_write_time().to_string()!=a[4]{return Err("Installer ISO changed or missing".into())}
  let helper=p.folder.join("answer.iso");if hyper::safe_file(&helper)?.len()>128*1024{return Err("Unexpected helper ISO size".into())}
  if digest(&fs::read(&helper).map_err(err)?)?!=a[5]{return Err("Helper ISO changed".into())}
- let auto=token(p)?;if let Some(t)=&auto{if fs::read(&helper).map_err(err)?!=auto_helper(t)?{return Err("Automatic helper not verified".into())}}
+ let auto=token(p)?;if let Some(t)=&auto{if fs::read(&helper).map_err(err)?!=auto_helper(&p.mode,t)?{return Err("Automatic helper not verified".into())}}
  Ok(Setup{source,helper,auto})
 }
 fn cancelled(c:&AtomicBool)->R<()>{if c.load(Ordering::Relaxed){Err("Preparation cancelled. Existing files and any incomplete VM were preserved.".into())}else{Ok(())}}
@@ -139,9 +154,9 @@ pub fn prepare(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:
  preflight(mode,&folder,capacity,budget,fixed,ram)?;
  // Known historical official English ISO downloads select the first image.
  // Custom/unpinned media leaves edition selection in the guest Setup UI.
- let auto=official&&matches!(mode,"win10"|"win11-21h2");
+ let auto=official&&matches!(mode,"win10"|"win11-21h2"|"win11");
  let xml=answer(if auto{Some(1)}else{None},official);
- let helper=if let Some(t)=automatic{if mode!="win10"||fixed{return Err("Automatic image builder currently requires dynamic Windows 10 LTSC 2019".into())}auto_helper(t)?}else{iso("AUTOUNATTEND.XML",xml.as_bytes())?};
+ let helper=if let Some(t)=automatic{if fixed{return Err("Automatic image builder requires a dynamic VHDX".into())}auto_helper(mode,t)?}else{iso("AUTOUNATTEND.XML",xml.as_bytes())?};
  report("Creating blank VHDX (not mounting it on the host)…".into());
  hv.new_disk(&folder.join("system.vhdx"),capacity,None,fixed)?;
  if hv.capacity(&folder.join("system.vhdx"))?!=capacity{return Err("New VHDX capacity mismatch".into())}
@@ -164,7 +179,7 @@ pub fn prepare(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:
 }
 // Standalone one-shot builder: work on the destination volume and relocate
 // only the detached, verified disk. No duplicate multi-GiB VHDX or host mount.
-pub fn build_image(hv:&Hv,source:&Path,dest:&Path,capacity:u64,budget:u64,ram:u64,cpu:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<String>{
+pub fn build_image(hv:&Hv,mode:&str,local_iso:Option<&Path>,dest:&Path,capacity:u64,budget:u64,ram:u64,cpu:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<String>{
  use std::os::windows::fs::OpenOptionsExt;
  let dir=dest.parent().ok_or("Missing export folder")?;hyper::safe_dir(dir)?;
  if dest.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("vhdx"))!=Some(true){return Err("Choose a new VHDX filename".into())}
@@ -172,13 +187,34 @@ pub fn build_image(hv:&Hv,source:&Path,dest:&Path,capacity:u64,budget:u64,ram:u6
  if filename.contains(['\r','\n',':']){return Err("Invalid output name".into())}
  let side=dest.with_extension("vhdx.sha256");
  for path in [dest,side.as_path()]{match fs::symlink_metadata(path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},_=>return Err("Output or SHA-256 file already exists or cannot be verified; no overwrite".into())}}
- hv.basic()?;preflight("win10",dir,capacity,budget,false,ram)?;
- let _iso_lock=crate::download::lock_builder_iso(source,report,cancel)?;
+ let (os,_,_)=builder_spec(mode)?;
+ if mode!="win10"&&(ram<4096||cpu<2||capacity<64*GB){return Err("Windows 11 requires 4096 MiB RAM, 2 vCPU, 64 GiB virtual disk, Secure Boot and vTPM".into())}
+ hv.basic()?;let reserve=preflight(mode,dir,capacity,budget,false,ram)?;
+ // Cache is on the destination volume, so no multi-GiB downloads to the
+ // system drive unless the user selected it. Only newly created cache files
+ // may be removed after a successful build.
+ let mut created_cache=None;
+ let source=if let Some(path)=local_iso{path.to_path_buf()}else{
+  let cache=dir.join("WSM-ISO-Cache");
+  match fs::create_dir(&cache){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
+  hyper::safe_dir(&cache)?;
+  if let Some(path)=crate::download::reuse_pinned(mode,&cache,reserve,report,cancel)?{path}
+  else{
+   let download_dir=cache.join(hyper::unique());fs::create_dir(&download_dir).map_err(err)?;
+   report(format!("Downloading {os} from Microsoft (SHA-256 pinned)…"));
+   match crate::download::get(mode,&download_dir,reserve,report,cancel){
+    Ok(path)=>{created_cache=Some(download_dir);path},
+    Err(e)=>{let _=fs::remove_dir(&download_dir);return Err(format!("{e} | No VM created. Download folder: {}",download_dir.display()))}
+   }
+  }
+ };
+ let iso_lock=crate::download::lock_builder_iso(mode,&source,report,cancel)?;
+ preflight(mode,dir,capacity,budget,false,ram)?;
  let token=crypto::random_token()?;cancelled(cancel)?;
  let folder=dir.join(format!("WSM-ImageBuilder-{}",hyper::unique()));
  hyper::safe_dir(dir)?;fs::create_dir(&folder).map_err(err)?;
  let result=(||->R<String>{
-  let mut p=prepare(hv,"win10",folder.clone(),source,capacity,budget,false,ram,cpu,true,Some(&token),report,cancel)?;
+  let mut p=prepare(hv,mode,folder.clone(),&source,capacity,budget,false,ram,cpu,true,Some(&token),report,cancel)?;
   hv.wait_image_builder(&mut p,report,cancel)?;
   cancelled(cancel)?;
   report("Windows generalized and powered off; KVP disabled. Compacting VHDX without host mount…".into());
@@ -198,8 +234,24 @@ pub fn build_image(hv:&Hv,source:&Path,dest:&Path,capacity:u64,budget:u64,ram:u6
   // empty temporary VM. On cleanup failure leave it intact and report it.
   let cleanup=match hv.remove_empty_builder(&p){Ok(())=>"Temporary empty VM removed.".to_owned(),Err(e)=>format!("Temporary VM left off for manual cleanup: {e}")};
   let note=match write_new(&side,format!("{hash}  {filename}\n").as_bytes()){Ok(())=>"SHA-256 file saved.",Err(_)=>"SHA-256 file not saved; copy the hash below."};
-  Ok(format!("Generalized Windows 10 LTSC 2019 Evaluation VHDX ready (first boot OOBE).\n{}\nSize: {:.2} GiB\nSHA-256: {hash}\n{note}\n{cleanup}\nUpload only where licensed to distribute. No upload performed.",dest.display(),len as f64/GB as f64))
- })();result.map_err(|e|format!("{e} | Builder files: {}",folder.display()))
+  Ok(format!("Generalized {os} Evaluation VHDX ready (first boot OOBE).\n{}\nSize: {:.2} GiB\nSHA-256: {hash}\n{note}\n{cleanup}\nUpload only where licensed to distribute. No upload performed.",dest.display(),len as f64/GB as f64))
+ })();
+ let cached_meta=iso_lock.metadata().ok();drop(iso_lock);
+ match result{
+  Ok(mut message)=>{
+   if let Some(cache)=created_cache{
+    // The temporary VM is off and both DVDs were removed before export.
+    // Delete ONLY the file created by this operation, not a user-selected ISO
+    // or a previously cached image. Keep source.txt as provenance if cleanup fails.
+    if source==cache.join("image.iso")&&cached_meta.as_ref().map(|before|hyper::safe_file(&source).map(|after|after.len()==before.len()&&after.last_write_time()==before.last_write_time())==Ok(true)).unwrap_or(false){
+     match fs::remove_file(&source){Ok(())=>{let log=cache.join("source.txt");if hyper::safe_file(&log).is_ok(){let _=fs::remove_file(log);}let _=fs::remove_dir(&cache);message.push_str("\nNew temporary ISO removed; disk space reclaimed.");},
+      Err(e)=>message.push_str(&format!("\nISO retained: {e}"))}
+    }
+   }
+   Ok(message)
+  }
+  Err(e)=>Err(format!("{e} | Builder files: {} | ISO preserved: {}",folder.display(),source.display()))
+ }
 }
 pub fn observer_iso(p:&Profile)->R<PathBuf>{
  let path=p.folder.join("lab-observer.iso");let bytes=iso("OBSERVER.EXE",compat_observer::verified_bytes()?)?;
@@ -217,7 +269,8 @@ pub fn finish(p:&Profile)->R<()>{
 }
 pub fn self_test()->bool{
  let a=answer(Some(1),true);let b=answer(None,false);
- let t="0123456789abcdef0123456789abcdef";let Ok(helper)=auto_helper(t)else{return false};let script=final_script(t);
+ let t="0123456789abcdef0123456789abcdef";let Ok(helper)=auto_helper("win10",t)else{return false};let Ok(script)=final_script("win10",t)else{return false};
+ for (mode,build) in [("win11","26300"),("win11-21h2","22000")]{let Ok(cmd)=final_script(mode,t)else{return false};if !cmd.contains(&format!("{build}$"))||!cmd.contains("EnterpriseEval$")||!cmd.contains("Fully Decrypted")||auto_helper(mode,t).is_err(){return false}}
  if !helper.windows(12).any(|v|v==b"WSMFINAL.CMD")||!script.contains("IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE")||!script.contains(&format!("{t}:ready"))||script.contains("PowerShell")||!auto_answer().contains("<Mode>Audit</Mode>"){return false}
  if requirements("win10",40*GB,false,2048)!=Ok((22*GB,20*GB))||requirements("win11",64*GB,true,4096)!=Ok((72*GB,70*GB))||requirements("invalid",40*GB,false,2048).is_ok()||requirements("win10",40*GB,false,u64::MAX).is_ok(){return false}
  if !a.contains("<WillWipeDisk>false</WillWipeDisk>")||a.contains("WillWipeDisk>true")||!a.contains("<Compact>true</Compact>")||!a.contains("/IMAGE/INDEX")||b.contains("/IMAGE/INDEX")||a.contains("Password")||a.contains("Bypass"){return false}

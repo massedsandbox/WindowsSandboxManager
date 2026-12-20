@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.12 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.13 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -496,7 +496,6 @@ mod win {
     unsafe fn hv_numbers(id:usize,min:u64,max:u64)->Result<u64,String>{let n=input(id).trim().parse::<u64>().map_err(|_|"Enter a valid number".to_owned())?;if n<min||n>max{return Err(format!("Value must be {min}..{max}"))}Ok(n)}
     unsafe fn hv_request(id:usize,h:H)->Result<Option<Request>,String>{
         let t=if matches!((*APP).tab,105|107|108){(*APP).selected_hv}else{(*APP).tab};let mode=mode(t).to_owned();ensure_group(HYPER);
-        if id==CAT_BUILD&&t!=102{return Err(tr("Автосборка пока доступна для Windows 10 LTSC 2019.","Автозбірка поки доступна для Windows 10 LTSC 2019.","Automatic builder currently supports Windows 10 LTSC 2019 only.").into())}
         let resource=matches!(id,GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|TOOL_PREP_VHDX|CAT_BUILD);
         let (ram,cpu,capacity,budget)=if resource{
             let m=memory().map_err(hyper::err)?;
@@ -507,10 +506,16 @@ mod win {
             if matches!(id,HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD)&&checked(HV_FIXED)&&budget>0&&budget<capacity+ram*1048576+2*GB{return Err("Fixed disk budget must include capacity + RAM + 2 GiB".into())}(ram,cpu,capacity,budget)
         }else{(2048,2,40*GB,0)};
         let file_filter=if id==HV_IMPORT{"VHDX (*.vhdx)\0*.vhdx\0\0"}else{"Bootable Windows ISO (*.iso)\0*.iso\0\0"};
-        let path=if id==CAT_EXPORT{match choose_file_filter(h,true,"VHDX (*.vhdx)\0*.vhdx\0\0"){Some(p)=>Some(p),None=>return Ok(None)}}else if matches!(id,HV_IMPORT|HV_MEDIA|DBI_SCAN|DBI_BUILD|CAT_BUILD){match choose_file_filter(h,false,if matches!(id,DBI_SCAN|DBI_BUILD){"WIM (*.wim)\0*.wim\0\0"}else{file_filter}){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
+        let mut path=if id==CAT_EXPORT{match choose_file_filter(h,true,"VHDX (*.vhdx)\0*.vhdx\0\0"){Some(p)=>Some(p),None=>return Ok(None)}}else if matches!(id,HV_IMPORT|HV_MEDIA|DBI_SCAN|DBI_BUILD){match choose_file_filter(h,false,if matches!(id,DBI_SCAN|DBI_BUILD){"WIM (*.wim)\0*.wim\0\0"}else{file_filter}){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
         let dest=if id==CAT_BUILD{
-            let prompt=tr("Создать чистый VHDX из проверенного английского ISO Windows 10 LTSC 2019 Evaluation? Установка и Sysprep только в новой временной VM. KVP включён только на время подготовки; сеть, общие папки и перенаправление устройств отключены. Готовый диск перемещается без копирования; пустая временная VM удаляется. Применяются условия лицензии Windows. В случае ошибки сохраняются файлы, при первом запуске готового образа будет OOBE. Продолжить?","Створити чистий VHDX із перевіреного англійського ISO Windows 10 LTSC 2019 Evaluation? Встановлення і Sysprep лише у новій тимчасовій VM. KVP тільки під час підготовки, без мережі та перенаправлення. Диск переміщується без копіювання; порожня тимчасова VM видаляється. Діють умови ліцензії Windows. Перший запуск: OOBE. Продовжити?","Build a clean VHDX from the pinned English Windows 10 LTSC 2019 Evaluation ISO? Setup and Sysprep run in a new temporary VM. KVP is temporary; no network, shares or redirected devices. The detached disk is moved without copying; the empty temporary VM is removed. Windows licensing terms apply. First boot requires OOBE. Continue?");
-            if MessageBoxW(h,wide(prompt).as_ptr(),wide("WSM Image Builder").as_ptr(),0x124)!=6{return Ok(None)}
+            if t!=102&&(ram<4096||cpu<2){return Err(tr("Для Windows 11 нужны минимум 4096 МБ ОЗУ и 2 vCPU.","Для Windows 11 потрібно щонайменше 4096 МБ ОЗП і 2 vCPU.","Windows 11 requires at least 4096 MiB RAM and 2 vCPU.").into())}
+            let prompt=tr("Создать готовый VHDX из проверенного английского Windows Evaluation? Установка и Sysprep внутри новой изолированной VM. KVP только на время подготовки, без сети и доступа к дискам хоста. Для Windows 11: vTPM и Secure Boot, иногда требуется подтверждение TPM в Hyper-V Manager. Применяются условия лицензии Windows. Новый скачанный ISO удаляется после успеха. Готовый VHDX: OOBE при первом запуске.\n\nДа — скачать ISO автоматически.\nНет — выбрать проверенный ISO с диска.\nОтмена — ничего не делать.",
+                "Створити VHDX із перевіреного англійського Windows Evaluation? Встановлення і Sysprep у новій ізольованій VM. KVP тимчасово, без мережі та доступу до дисків хоста. Windows 11: vTPM і Secure Boot, іноді потрібно підтвердження TPM у Hyper-V Manager. Діють умови ліцензії. Новий ISO видаляється після успіху. Перший запуск: OOBE.\n\nТак — завантажити ISO автоматично.\nНі — обрати перевірений ISO з диска.\nСкасувати — нічого не робити.",
+                "Build a ready VHDX from pinned English Windows Evaluation media? Setup and Sysprep run inside a new isolated VM. Temporary KVP; no network or host disk access. Windows 11: vTPM and Secure Boot; some hosts need TPM confirmation in Hyper-V Manager. Windows license terms apply. Newly downloaded ISO removed after success. First boot requires OOBE.\n\nYes — download ISO automatically.\nNo — select a pinned local ISO.\nCancel — do nothing.");
+            let label=if t==103{"Windows 11 26H2"}else{name(t)};
+            match MessageBoxW(h,wide(prompt).as_ptr(),wide(&format!("WSM Image Builder • {label}")).as_ptr(),0x23){
+              6=>{},7=>{path=match choose_file_filter(h,false,file_filter){Some(p)=>Some(p),None=>return Ok(None)}},_=>return Ok(None)
+            }
             match choose_file_filter(h,true,"VHDX (*.vhdx)\0*.vhdx\0\0"){Some(p)=>Some(p),None=>return Ok(None)}
         }else{None};
         if matches!(id,HV_EMERGENCY|LAB_EMERGENCY|HV_RESTORE|GO_LAB|HV_READY|HV_GET|HV_MEDIA|HV_COMPACT|CLEAN_BASE|CAT_EXPORT){
@@ -630,7 +635,7 @@ mod win {
                 }
                 if id==CAT_BUILD{
                     let dest=req.dest.as_ref().ok_or("Missing output VHDX path")?;
-                    let result=install::build_image(&hv,req.path.as_ref().ok_or("Missing ISO")?,dest,req.capacity,req.budget,req.ram,req.cpu,&progress,&cancel)?;
+                    let result=install::build_image(&hv,&req.mode,req.path.as_deref(),dest,req.capacity,req.budget,req.ram,req.cpu,&progress,&cancel)?;
                     if let Some(dir)=dest.parent(){let _=tx.send(WorkerEvent::BuilderFolder(dir.to_path_buf()));}
                     return Ok(result)
                 }
@@ -796,7 +801,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..8{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*51,230,43);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.12 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.13 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -917,7 +922,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             (CAT_GET,tr("Скачать и подготовить VM","Завантажити й підготувати VM","Download & prepare VM")),
             (CAT_FILE,tr("Только скачать","Лише завантажити","Download only")),(CAT_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(CAT_ISO,tr("Установка ISO","Встановлення ISO","Install ISO")),
             (CAT_EXPORT,tr("Экспорт VHDX + SHA-256","Експорт VHDX + SHA-256","Export VHDX + SHA-256")),
-            (CAT_BUILD,tr("Автосборка VHDX • KVP","Автозбірка VHDX • KVP","Build VHDX • KVP")),
+            (CAT_BUILD,tr("Скачать и создать VHDX","Завантажити та створити VHDX","Download & build VHDX")),
             (TOOL_ISO_SOURCE,tr("ISO Microsoft • ссылка","ISO Microsoft • посилання","Microsoft ISO • link")),(TOOL_VM_SOURCE,tr("Готовые VM • источники","Готові VM • джерела","Ready-made VMs • sources")),(TOOL_AUTO,tr("Скачать Windows и установить автоматически","Завантажити Windows та встановити автоматично","Download Windows & install automatically")),(HV_DOWNLOAD,tr("Получить готовый VHDX…","Отримати готовий VHDX…","Get ready-made VHDX…")),(TOOL_PREP_VHDX,tr("Скачать и подготовить VM","Завантажити й підготувати VM","Download & prepare VM")),(TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("Скачать WIM","Завантажити WIM","Download WIM")),(TOOL_ESD,tr("Скачать ESD","Завантажити ESD","Download ESD")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(HV_CHECK,tr("Проверить Hyper-V","Перевірити Hyper-V","Check Hyper-V")),(PROFILE_FOLDER,tr("Папка выбранной VM","Папка вибраної VM","Selected VM folder")),(LAB_COMMAND,tr("Инструкция аудита","Інструкція аудиту","Audit instructions")),
             (HV_FIXED,tr("Фиксированный VHDX","Фіксований VHDX","Fixed VHDX")),(HV_NET,tr("Интернет","Інтернет","Network")),(HV_RESET,tr("Сброс изменений при следующем запуске","Скидання змін при наступному запуску","Reset session changes on next start")),
             (HV_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(HV_MEDIA,tr("Установка из ISO","Встановлення з ISO","Install from ISO")),(HV_GET,tr("Скачать и установить","Завантажити й встановити","Download & install")),(HV_READY,tr("Настройка завершена","Налаштування завершено","Setup complete")),
@@ -1196,7 +1201,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::profile_folder(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|dir|{hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.12\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.13\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         TOOL_ISO_SOURCE=>download::official_iso_link(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|url|launch(h,Path::new(url),"")),
@@ -1239,7 +1244,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*51.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.12 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.13 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());

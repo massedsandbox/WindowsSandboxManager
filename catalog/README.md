@@ -14,3 +14,18 @@ GitHub Pages publishes the main branch /docs folder. Keep the configured publish
 
 
 RC11 adds public MEGA single-file links (`https://mega.nz/file/…#…`) alongside stable direct HTTPS. Only share links intended for public use. The link contains a public file decryption key, not an account password or access token. Folder links, password-protected links, private sessions, HTTP, cross-host redirects, and quota bypass are not supported. Use the same `url`, exact `bytes`, and trusted publisher `sha256` fields; the catalog generator validates the link and normalizes the digest. The website shows a MEGA button only when an authorized ready entry exists. The native launcher decrypts in bounded chunks using Windows CNG AES-CTR, verifies the entire plaintext SHA-256, rechecks size and host budget, and uses the same standalone Hyper-V import. The launcher does not start background tools, send the public file key to MEGA, or mount the image on the host. Reconnects during a running transfer are limited; persisted resume after application exit is not implemented. Real MEGA single-file transfers still require live validation before release.
+
+### RC13: Create VHDX without manually downloading ISO
+
+In Rust choose the desired profile and click **Download & build VHDX**.
+The English x64 Evaluation ISO is downloaded from Microsoft with a pinned SHA-256.
+Windows 11 26H2 uses build 26300 and the Microsoft-published [KB5130867 checksum](https://support.microsoft.com/en-us/servicing/os/windows/docs/2026/09/verify-the-authenticity-of-a-windows-11-enterprise-evaluation-iso-file).
+21H2 and LTSC 2019 historical links may expire. A changed hash fails closed.
+The installation runs entirely inside a temporary Hyper-V VM (no mounted host disks),
+with temporary KVP to confirm Sysprep and shutdown. Windows 11 requires 4 GiB RAM,
+2 vCPU, a 64 GiB dynamic virtual disk, Secure Boot and vTPM. Native TPM configuration
+is attempted; if the provider requires manual local protector provisioning, use the
+VM Security settings when prompted. Encrypted guest disks are not exported.
+Newly downloaded ISO files are removed after success; failed preparations and local
+ISO files are preserved. The first boot of the generalized VHDX requires OOBE.
+Only publish VHDX where the Windows license permits redistribution.

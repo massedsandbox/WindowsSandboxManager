@@ -1,0 +1,90 @@
+name: Build and publish Rust 3.3.0-rc.13
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.13.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rust-rc13-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check source version
+        shell: pwsh
+        run: |
+          if (!(Get-Content Rust/src/main.rs -TotalCount 1).Contains("3.3.0-rc.13 ")) { throw "Wrong source version; do not publish a mislabeled EXE" }
+      - name: Verify website catalog
+        shell: pwsh
+        run: python ci/sync-catalog.py --check
+      - name: Compile standalone Rust
+        shell: cmd
+        run: call ci\build-rust.cmd
+      - name: Check standalone Rust executable
+        shell: pwsh
+        run: |
+          $paths = @('out/Rust/WindowsSandboxManagerRust.exe')
+          foreach ($path in $paths) {
+            if (!(Test-Path -LiteralPath $path)) { throw "Missing executable: $path" }
+            $data = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path)
+            if ($data.Length -lt 256 -or $data[0] -ne 77 -or $data[1] -ne 90) { throw "Invalid PE header: $path" }
+            $pe = [BitConverter]::ToInt32($data, 60)
+            if ($pe -lt 64 -or $pe -gt ($data.Length-6) -or [BitConverter]::ToUInt32($data, $pe) -ne 17744 -or [BitConverter]::ToUInt16($data, $pe+4) -ne 34404) { throw "Not an x64 PE: $path" }
+            Get-FileHash -LiteralPath $path -Algorithm SHA256
+          }
+      - name: Verify native Rust configuration, WMI and image parser
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path 'out/Rust/WindowsSandboxManagerRust.exe').Path -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { if (Test-Path "$env:TEMP/wsm-rust-self-test.txt") { Get-Content "$env:TEMP/wsm-rust-self-test.txt" }; throw "Rust self-test failed: $($p.ExitCode)" }
+      - name: Smoke test lazy Win32 tabs
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path 'out/Rust/WindowsSandboxManagerRust.exe').Path -ArgumentList '--ui-smoke-test' -PassThru
+          if (!$p.WaitForExit(20000)) { $p.Kill(); throw "UI test timed out" }
+          if (Test-Path "$env:TEMP/wsm-rust-ui-test.txt") { Get-Content "$env:TEMP/wsm-rust-ui-test.txt" }
+          if ($p.ExitCode -ne 0) { throw "UI test failed: $($p.ExitCode)" }
+      - name: Stage tested release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory release | Out-Null
+          Copy-Item out/Rust/WindowsSandboxManagerRust.exe release/WindowsSandboxManager_Rust_v3.3.0-rc.13.exe
+          $hash = (Get-FileHash release/WindowsSandboxManager_Rust_v3.3.0-rc.13.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  WindowsSandboxManager_Rust_v3.3.0-rc.13.exe" | Set-Content -Encoding ascii release/WindowsSandboxManager_Rust_v3.3.0-rc.13.sha256.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-rc11-tested
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify tested files
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name rust-rc11-tested --dir release
+          cd release
+          sha256sum --check WindowsSandboxManager_Rust_v3.3.0-rc.13.sha256.txt
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.13 release/WindowsSandboxManager_Rust_v3.3.0-rc.13.exe release/WindowsSandboxManager_Rust_v3.3.0-rc.13.sha256.txt --target "$GITHUB_SHA" --title "Windows Sandbox Manager — Rust 3.3.0-rc.13" --prerelease --notes "RC13 experimental: automatic pinned Microsoft ISO download and guest-only KVP/Sysprep VHDX builder for LTSC 2019, Windows 11 21H2 and 26H2 (Microsoft KB5130867 hash). Native vTPM configuration attempt with manual Hyper-V fallback, no requirement bypass, encrypted disk export blocked. Destination-volume cache, new ISO removed after successful export, no host mounts. Real Hyper-V installation validation pending."

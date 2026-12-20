@@ -46,3 +46,17 @@ Services before any further use; incomplete images must not be uploaded.
 The destination folder is opened on success. Licensing: private use or
 redistribution only where authorized; no automatic public MEGA upload.
 Windows 11 automatic builder not yet supported (TPM/media validation).
+
+RC13: automatic ISO download + KVP builder for all three profiles
+Catalog -> Download & build VHDX -> Yes (automatic ISO download), No
+(select pinned local ISO). Windows 10 LTSC 2019, Windows 11 21H2 and 26H2
+Microsoft Evaluation English x64 (26H2 build 26300, KB5130867 hash).
+The download is on the output volume, with reserve and SHA-256 checks.
+A new temporary ISO is deleted after successful export; local files and
+prior caches are preserved. Windows 11 requires 4096 MiB RAM, 2 vCPU,
+64 GiB guest capacity, Secure Boot, vTPM. Native WMI security configuration
+is attempted only on the owned VM; if a local key protector is needed,
+Hyper-V Manager is opened and the launcher waits for TPM confirmation.
+No requirement bypass, no change to host TPM/BitLocker; guest disks must
+be fully decrypted for export. No new launcher dependency. Compilation
+and static tests cannot establish full Hyper-V guest compatibility.

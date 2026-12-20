@@ -433,11 +433,49 @@ impl Hv{
   for (a,b) in got.iter().zip(refs.iter()){if self.scope.get(a)?.text("InstanceID")?!=self.scope.get(b)?.text("InstanceID")?{return Err("Firmware boot source mismatch".into())}}
   Ok(())
  }
+ // Configure only the exact powered-off VM created/owned by WSM.
+ // Use Hyper-V's native security service; never modify host TPM/BitLocker,
+ // Secure Boot policy, or Windows Setup requirement checks.
+ fn security(&self,vm:&Obj)->R<Obj>{
+  let mut sec=self.resources(vm,"Msvm_SecuritySettingData")?;
+  if sec.is_empty(){sec=vm.related("Msvm_SecuritySettingData")?;}
+  one(sec,"VM security settings")
+ }
+ fn enable_guest_tpm(&self,p:&Profile)->R<()>{
+  if p.mode=="win10"{return Ok(())}
+  let vm=self.require_off(p)?;
+  if !self.settings(&vm)?.boolean("SecureBootEnabled")?{return Err("Secure Boot is disabled; cannot prepare Windows 11".into())}
+  let sec=self.security(&vm)?;
+  if sec.boolean("TpmEnabled")?{return Ok(())}
+  if p.lab||!p.snapshot.is_empty()||!self.snapshots(p)?.is_empty(){return Err("Cannot change TPM on a protected/checkpointed VM".into())}
+  sec.set("TpmEnabled",Val::bool(true))?;
+  self.scope.method(&self.scope.one("Msvm_SecurityService")?,"ModifySecuritySettings",vec![("SecuritySettingData",Val::string(&sec.xml()?)?)])?;
+  self.secure_guest(p,&self.require_off(p)?)
+ }
+ fn setup_tpm(&self,p:&Profile,automatic:bool,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
+  if p.mode=="win10"{return Ok(())}
+  if !self.off(p)?{return self.secure_guest(p,&self.own(p)?)}
+  report("Configuring virtual TPM through Hyper-V…".into());
+  if let Err(e)=self.enable_guest_tpm(p){
+   if !automatic{return Err(format!("{e} | Enable Trusted Platform Module in this VM's Hyper-V Security settings, then retry. No bypass."))}
+   // Some Hyper-V versions require the Manager to provision the local
+   // key protector. Wait only with the owned VM powered off, never bypass.
+   let name=p.name();report(format!("TPM needs manual confirmation: {name}. Hyper-V Manager > Security > Enable Trusted Platform Module. Do not start VM. Waiting up to 10 min."));
+   let _=Command::new(sys("mmc.exe")?).arg(sys("virtmgmt.msc")?).spawn();
+   let started=Instant::now();
+   while started.elapsed()<Duration::from_secs(600){
+    if cancel.load(Ordering::Relaxed){return Err("TPM configuration cancelled".into())}
+    let vm=self.require_off(p)?;
+    if self.secure_guest(p,&vm).is_ok(){return Ok(())}
+    thread::sleep(Duration::from_secs(2));
+   }
+   return Err(format!("TPM not verified on {name}; {e}"))
+  }Ok(())
+ }
  fn secure_guest(&self,p:&Profile,vm:&Obj)->R<()>{
   if !self.settings(vm)?.boolean("SecureBootEnabled")?{return Err("Enable Secure Boot in Hyper-V Manager".into())}
   if p.mode!="win10"{
-   let mut sec=self.resources(vm,"Msvm_SecuritySettingData")?;if sec.is_empty(){sec=vm.related("Msvm_SecuritySettingData")?;}
-   if !one(sec,"security")?.boolean("TpmEnabled")?{return Err("Windows 11: enable TPM for this VM in Hyper-V Manager > Security, then press Start VM. No bypass.".into())}
+   if !self.security(vm)?.boolean("TpmEnabled")?{return Err("Windows 11: enable TPM for this VM in Hyper-V Manager > Security, then press Start VM. No bypass.".into())}
   }Ok(())
  }
  pub fn prepare_setup(&self,p:&Profile,setup:&crate::install::Setup)->R<()>{
@@ -471,6 +509,7 @@ impl Hv{
   self.secure_guest(p,&vm)?;Ok(vm)
  }
  pub fn boot_setup(&self,p:&Profile,setup:&crate::install::Setup,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
+  self.setup_tpm(p,setup.auto.is_some(),report,cancel)?;
   let vm=self.verify_setup(p,setup)?;
   if vm.num("EnabledState")?!=3{return self.connect(p)}
   self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;
@@ -560,6 +599,7 @@ impl Hv{
     let items=kvp.list("GuestExchangeItems")?;
     if let Some(next)=builder_status(&items,&token)?{
      if next=="failed"{return Err("Guest edition/build check or Sysprep failed; image not ready".into())}
+     if next=="encrypted"{return Err("Guest system disk is encrypted or cannot be verified as fully decrypted. A portable VHDX cannot be exported; no BitLocker settings were changed.".into())}
      if next=="ready"&&ready_at.is_none(){ready_at=Some(Instant::now());}
      if phase!=next{phase=next.to_owned();report(match next{"audit"=>"Windows installed; checking edition and preparing Sysprep…","sysprep"=>"Guest Sysprep is running…",_=>"Generalized image confirmed; waiting for clean guest shutdown…"} .into());}
     }
@@ -610,7 +650,7 @@ impl Hv{
   if !self.snapshots(p)?.is_empty()||!same(&self.active_disk(p)?,&p.disk()){return Err("Unexpected external checkpoint or disk".into())}
   if p.fixed{let xml=self.disk_info(&p.disk())?;if field(&xml,"Type")?!="2"||!field(&xml,"ParentPath")?.is_empty(){return Err("Fixed disk verification failed".into())}}
   free(&p.folder,4*GB)?;
-  self.secure_guest(p,&vm)?;
+  self.enable_guest_tpm(p)?;self.secure_guest(p,&self.identity(p)?)?;
   self.verify_storage(&vm,&p.disk(),&[])?;
   self.set_resources(p,ram,cpu)?;
   if lab{
@@ -659,7 +699,7 @@ fn builder_status(items:&[String],token:&str)->R<Option<&'static str>>{
   if found.is_some(){return Err("Duplicate image builder status".into())}
   let value=field(item,"Data")?;
   let Some(status)=value.strip_prefix(token).and_then(|x|x.strip_prefix(':'))else{continue};
-  found=Some(match status{"audit"=>"audit","sysprep"=>"sysprep","ready"=>"ready","failed"=>"failed",_=>return Err("Unexpected image builder status".into())});
+  found=Some(match status{"audit"=>"audit","sysprep"=>"sysprep","ready"=>"ready","failed"=>"failed","encrypted"=>"encrypted",_=>return Err("Unexpected image builder status".into())});
  }Ok(found)
 }
 pub fn builder_self_test()->bool{

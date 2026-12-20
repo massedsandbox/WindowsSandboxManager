@@ -16,13 +16,14 @@
     },
     {
       "id": "win11",
-      "name": "Windows 11 Enterprise",
+      "name": "Windows 11 Enterprise 26H2",
       "architecture": "x64",
       "hyperv_generation": 2,
       "official_iso": {
         "url": "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",
         "bytes": null,
-        "sha256": null
+        "sha256": "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38",
+        "verification": "https://support.microsoft.com/en-us/servicing/os/windows/docs/2026/09/verify-the-authenticity-of-a-windows-11-enterprise-evaluation-iso-file"
       },
       "ready_vhdx": null
     },

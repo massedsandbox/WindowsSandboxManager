@@ -30,17 +30,17 @@ fn stopped(c:&AtomicBool)->R<()>{if c.load(Ordering::Relaxed){Err("Download canc
 fn source(mode:&str)->R<(&'static str,u64,&'static str)>{match mode{
  "win10"=>Ok(("https://software-download.microsoft.com/download/sg/17763.107.101029-1455.rs5_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso",4056193024,"668fe1af70c2f7416328aee3a0bb066b12dc6bbd2576f40f812b95741e18bc3a")),
  "win11-21h2"=>Ok(("https://software-download.microsoft.com/download/sg/22000.194.210913-1444.co_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",5004828672,"e8b1d2a1a85a09b4bf6154084a8be8e3c814894a15a7bcf3e8e63fcfa9a528cb")),
- "win11"=>Ok(("https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",0,"")),_=>Err("Invalid edition".into())}}
+ "win11"=>Ok(("https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",0,"bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38")),_=>Err("Invalid edition".into())}}
 // Read-only pin check on an immutable, user-selected ISO. Keep this file
 // handle alive throughout installation to deny writes/deletion by other processes.
-pub fn lock_builder_iso(path:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<fs::File>{
+pub fn lock_builder_iso(mode:&str,path:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<fs::File>{
  use std::os::windows::fs::OpenOptionsExt;
- let (_,size,hash)=source("win10")?;
- if hyper::safe_file(path)?.len()!=size{return Err("Automatic builder requires the exact Microsoft Windows 10 LTSC 2019 x64 English Evaluation ISO (pinned size and SHA-256). Use regular ISO installation for other media.".into())}
+ let (_,expected,hash)=source(mode)?;let size=hyper::safe_file(path)?.len();
+ if !valid_hash(hash)||!(2*GB..=15*GB).contains(&size)||(expected!=0&&size!=expected){return Err("Automatic builder requires the pinned English x64 Microsoft Evaluation ISO for this profile. Other ISO files require normal installation.".into())}
  let mut file=fs::OpenOptions::new().read(true).share_mode(1).open(path).map_err(err)?;
  let mut buf=vec![0;1024*1024];let mut last=Instant::now();
  let actual=crate::crypto::hex(&crate::crypto::Sha::new()?.reader_progress(&mut file,&mut buf,&mut |n|{
-  stopped(cancel)?;if last.elapsed().as_millis()>=500{report(format!("Verifying trusted LTSC ISO: {:.1}%",100.0*n as f64/size as f64));last=Instant::now()}Ok(())
+  stopped(cancel)?;if last.elapsed().as_millis()>=500{report(format!("Verifying trusted Microsoft ISO: {:.1}%",100.0*n as f64/size as f64));last=Instant::now()}Ok(())
  })?);
  if actual!=hash||file.metadata().map_err(err)?.len()!=size{return Err("ISO SHA-256 mismatch; no VM created".into())}Ok(file)
 }
@@ -74,17 +74,22 @@ pub fn catalog_text(url:&str,cancel:&AtomicBool)->R<String>{
  }
 }
 pub fn get(mode:&str,folder:&Path,reserve:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{let (start,expected,hash)=source(mode)?;get_inner(start,expected,hash,"iso",true,mode,folder,reserve,0,report,cancel)}
-// Reuse only a historical ISO matching the built-in exact byte count AND
-// SHA-256. Ignore unpinned/current media and never trust source.txt alone.
+// Reuse an ISO only when its pinned SHA-256 matches (and exact byte count
+// for historical media). A source log is a candidate filter, not authority.
 pub fn reuse_pinned(mode:&str,base:&Path,reserve:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<Option<PathBuf>>{
  let (_,expected,hash)=source(mode)?;
- if expected==0||hash.is_empty(){return Ok(None)}
+ if !valid_hash(hash){return Ok(None)}
  hyper::safe_dir(base)?;
  let mut checked=0;let mut buf=Vec::new();
  for e in fs::read_dir(base).map_err(err)?.take(256){
   stopped(cancel)?;
   let Ok(e)=e else{continue};let path=e.path().join("image.iso");
-  if hyper::safe_file(&path).map(|m|m.len())!=Ok(expected){continue}
+  let Ok(meta)=hyper::safe_file(&path)else{continue};let size=meta.len();
+  if !(2*GB..=15*GB).contains(&size)||(expected!=0&&size!=expected){continue}
+  if expected==0{
+   let log=e.path().join("source.txt");if hyper::safe_file(&log).map(|m|m.len()>4096)!=Ok(false){continue}
+   if !fs::read_to_string(&log).map(|s|s.lines().any(|l|l==format!("SHA-256: {hash}"))).unwrap_or(false){continue}
+  }
   if checked>=4{break}checked+=1;
   hyper::free(base,reserve)?;
   report("Checking previously downloaded Microsoft ISO; no duplicate download…".into());
@@ -92,7 +97,7 @@ pub fn reuse_pinned(mode:&str,base:&Path,reserve:u64,report:&dyn Fn(String),canc
   let sha=crate::crypto::Sha::new()?;let mut f=fs::File::open(&path).map_err(err)?;
   let mut last=Instant::now();
   let digest=crate::crypto::hex(&sha.reader_progress(&mut f,&mut buf,&mut |bytes|{
-   stopped(cancel)?;if last.elapsed().as_millis()>=500{report(format!("Cached ISO SHA-256 {:.1}%",100.0*bytes as f64/expected as f64));last=Instant::now();}Ok(())
+   stopped(cancel)?;if last.elapsed().as_millis()>=500{report(format!("Cached ISO SHA-256 {:.1}%",100.0*bytes as f64/size as f64));last=Instant::now();}Ok(())
   })?);
   if digest!=hash{continue}
   f.seek(SeekFrom::Start(0)).map_err(err)?;let mut head=vec![0;32*2048];f.read_exact(&mut head).map_err(err)?;
@@ -244,7 +249,7 @@ fn iso_magic(bytes:&[u8])->bool{
 fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str,folder:&Path,reserve:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  let mut u=start.to_owned();let original=parse_url(start,microsoft)?.0.to_ascii_lowercase();let part=folder.join(format!("image.{ext}.part"));let dest=folder.join(format!("image.{ext}"));let mut own_part=false;
  let result=(||unsafe{
- let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.11").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
+ let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.13").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
  for _ in 0..8{stopped(cancel)?;let (host,path)=parse_url(&u,microsoft)?;if !microsoft&&!host.eq_ignore_ascii_case(&original){return Err("Cross-host redirect rejected. Use the final HTTPS address from the trusted publisher.".into())}
  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
  // WINHTTP_OPTION_REDIRECT_POLICY_NEVER: manually validate every hop.
