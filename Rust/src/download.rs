@@ -33,6 +33,32 @@ fn source(mode:&str)->R<(&'static str,u64,&'static str)>{match mode{
  "win11"=>Ok(("https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",0,"")),_=>Err("Invalid edition".into())}}
 unsafe fn header(req:H,kind:u32)->R<String>{let mut p=[0u16;8192];let mut bytes=(p.len()*2)as u32;ok(WinHttpQueryHeaders(req,kind,ptr::null(),p.as_mut_ptr().cast(),&mut bytes,ptr::null_mut()))?;Ok(String::from_utf16_lossy(&p[..p.iter().position(|&x|x==0).unwrap_or(p.len())]))}
 pub fn get(mode:&str,folder:&Path,reserve:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{let (start,expected,hash)=source(mode)?;get_inner(start,expected,hash,"iso",true,mode,folder,reserve,0,report,cancel)}
+// Reuse only a historical ISO matching the built-in exact byte count AND
+// SHA-256. Ignore unpinned/current media and never trust source.txt alone.
+pub fn reuse_pinned(mode:&str,base:&Path,reserve:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<Option<PathBuf>>{
+ let (_,expected,hash)=source(mode)?;
+ if expected==0||hash.is_empty(){return Ok(None)}
+ hyper::safe_dir(base)?;
+ let mut checked=0;let mut buf=Vec::new();
+ for e in fs::read_dir(base).map_err(err)?.take(256){
+  stopped(cancel)?;
+  let Ok(e)=e else{continue};let path=e.path().join("image.iso");
+  if hyper::safe_file(&path).map(|m|m.len())!=Ok(expected){continue}
+  if checked>=4{break}checked+=1;
+  hyper::free(base,reserve)?;
+  report("Checking previously downloaded Microsoft ISO; no duplicate download…".into());
+  if buf.is_empty(){buf.resize(1024*1024,0);}
+  let sha=crate::crypto::Sha::new()?;let mut f=fs::File::open(&path).map_err(err)?;
+  let mut last=Instant::now();
+  let digest=crate::crypto::hex(&sha.reader_progress(&mut f,&mut buf,&mut |bytes|{
+   stopped(cancel)?;if last.elapsed().as_millis()>=500{report(format!("Cached ISO SHA-256 {:.1}%",100.0*bytes as f64/expected as f64));last=Instant::now();}Ok(())
+  })?);
+  if digest!=hash{continue}
+  f.seek(SeekFrom::Start(0)).map_err(err)?;let mut head=vec![0;32*2048];f.read_exact(&mut head).map_err(err)?;
+  if iso_magic(&head){stopped(cancel)?;return Ok(Some(path))}
+ }
+ Ok(None)
+}
 pub fn custom(url:&str,hash:&str,ext:&str,mode:&str,folder:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  validate_custom(url,hash)?;if !matches!(ext,"vhdx"|"wim"|"esd"){return Err("Unknown file format".into())}
  get_inner(url,0,&hash.to_ascii_lowercase(),ext,false,mode,folder,0,0,report,cancel)
@@ -50,7 +76,7 @@ fn iso_magic(bytes:&[u8])->bool{
 fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str,folder:&Path,reserve:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  let mut u=start.to_owned();let original=parse_url(start,microsoft)?.0.to_ascii_lowercase();let part=folder.join(format!("image.{ext}.part"));let dest=folder.join(format!("image.{ext}"));let mut own_part=false;
  let result=(||unsafe{
- let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.6").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
+ let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.7").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
  for _ in 0..8{stopped(cancel)?;let (host,path)=parse_url(&u,microsoft)?;if !microsoft&&!host.eq_ignore_ascii_case(&original){return Err("Cross-host redirect rejected. Use the final HTTPS address from the trusted publisher.".into())}
  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
  // WINHTTP_OPTION_REDIRECT_POLICY_NEVER: manually validate every hop.

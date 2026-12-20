@@ -20,6 +20,7 @@ const DISPATCH:Guid=Guid{a:0x00020400,b:0,c:0,d:[0xc0,0,0,0,0,0,0,0x46]};
  fn SysStringLen(s:*const u16)->u32;
  fn SysFreeString(s:*mut u16);
  fn VariantClear(v:*mut RawVar)->i32;
+ fn SafeArrayGetDim(a:P)->u32;
  fn SafeArrayCreateVector(vt:u16,lower:i32,count:u32)->P;
  fn SafeArrayPutElement(a:P,index:*const i32,value:P)->i32;
  fn SafeArrayGetElement(a:P,index:*const i32,value:P)->i32;
@@ -56,12 +57,26 @@ impl Val{
  })}
  pub fn num(&self)->R<u64>{self.text()?.parse().map_err(|_|"Expected unsigned WMI number".into())}
  pub fn boolean(&self)->R<bool>{match self.0.vt{11=>Ok(self.0.data[0] as u16!=0),_=>Err("Expected WMI Boolean".into())}}
+ // SWbemProperty.Value can return SAFEARRAY(BSTR) or SAFEARRAY(VARIANT)
+ // (VT_ARRAY | VT_VARIANT = 8204). Never coerce numbers/objects to paths.
  pub fn list(&self)->R<Vec<String>>{unsafe{
-  if matches!(self.0.vt,0|1){return Ok(Vec::new())}if self.0.vt!=0x2008{return Err(format!("Expected string array, type {}",self.0.vt))}
-  let a=self.0.data[0] as P;if a.is_null(){return Ok(Vec::new());}
+  if matches!(self.0.vt,0|1){return Ok(Vec::new())}
+  if !matches!(self.0.vt,0x2008|0x200c){return Err(format!("Expected string array, type {}",self.0.vt))}
+  let a=self.0.data[0] as P;if a.is_null(){return Err("Null WMI array pointer".into())}
+  if SafeArrayGetDim(a)!=1{return Err("Expected one-dimensional WMI array".into())}
   let(mut lo,mut hi)=(0,-1);check(SafeArrayGetLBound(a,1,&mut lo),"array lower")?;check(SafeArrayGetUBound(a,1,&mut hi),"array upper")?;
-  if hi as i64-lo as i64>65535{return Err("Oversized WMI array".into())}
-  let mut out=Vec::new();for i in lo..=hi{let mut b:*mut u16=ptr::null_mut();check(SafeArrayGetElement(a,&i,(&mut b as *mut *mut u16).cast()),"array get")?;out.push(btext(b));SysFreeString(b);}Ok(out)
+  let count=(hi as i64-lo as i64+1).max(0);if count>65536{return Err("Oversized WMI array".into())}
+  let mut out=Vec::with_capacity(count as usize);
+  for i in lo..=hi{
+   if self.0.vt==0x2008{
+    let mut b:*mut u16=ptr::null_mut();let hr=SafeArrayGetElement(a,&i,(&mut b as *mut *mut u16).cast());
+    let value=Self::raw(8,b as u64);check(hr,"BSTR array get")?;out.push(value.text()?);
+   }else{
+    let mut value=Self::raw(0,0);check(SafeArrayGetElement(a,&i,(&mut value.0 as *mut RawVar).cast()),"VARIANT array get")?;
+    if value.0.vt!=8{return Err(format!("Expected string array element, index {i}, type {}",value.0.vt))}
+    out.push(value.text()?);
+   }
+  }Ok(out)
  }}
  pub fn obj(mut self)->R<Obj>{if self.0.vt!=9||self.0.data[0]==0{return Err(format!("Expected WMI object, type {}",self.0.vt));}let x=Obj(self.0.data[0] as P);self.0.vt=0;Ok(x)}
 }
@@ -91,7 +106,7 @@ impl Obj{
  pub fn text(&self,n:&str)->R<String>{self.value(n)?.text()}
  pub fn num(&self,n:&str)->R<u64>{self.value(n)?.num()}
  pub fn boolean(&self,n:&str)->R<bool>{self.value(n)?.boolean()}
- pub fn list(&self,n:&str)->R<Vec<String>>{self.value(n)?.list()}
+ pub fn list(&self,n:&str)->R<Vec<String>>{self.value(n).and_then(|v|v.list()).map_err(|e|format!("WMI property {n}: {e}"))}
  pub fn path(&self)->R<String>{self.get("Path_")?.obj()?.get("Path")?.text()}
  pub fn xml(&self)->R<String>{self.call("GetText_",vec![Val::int(2)])?.text()}
  pub fn related(&self,cls:&str)->R<Vec<Obj>>{collection(self.call("Associators_",vec![Val::string("")?,Val::string(cls)?])?.obj()?)}
@@ -127,5 +142,21 @@ pub fn self_test()->R<()>{
  let inst=one(s.instances("Win32_OperatingSystem")?,"OS instance enumeration")?;
  if inst.text("Version")?!=os.text("Version")?{return Err("WMI InstancesOf test".into())}
  if Val::raw(18,69).text()? != "69"||Val::raw(2,101).text()? != "101"{return Err("CIM Char16 numeric variant test".into())}
- let v=Val::strings(&["test".into(),"another".into()])?;if v.list()?!=vec!["test".to_owned(),"another".to_owned()]{return Err("SAFEARRAY test".into());}Ok(())
+ let v=Val::strings(&["test".into(),"another".into()])?;if v.list()?!=vec!["test".to_owned(),"another".to_owned()]{return Err("SAFEARRAY(BSTR) test".into());}
+ // Regression: exact type 8204, a nonzero lower bound, strings and
+ // invalid mixed elements. All VARIANT/BSTR values are RAII-owned.
+ unsafe{
+  let a=SafeArrayCreateVector(12,4,2);if a.is_null(){return Err("VARIANT SAFEARRAY allocation".into())}
+  let array=Val::raw(0x200c,a as u64);
+  let mut one=Val::string("first")?;let mut two=Val::string("second")?;
+  check(SafeArrayPutElement(a,&4,(&mut one.0 as *mut RawVar).cast()),"variant put")?;
+  check(SafeArrayPutElement(a,&5,(&mut two.0 as *mut RawVar).cast()),"variant put")?;
+  if array.list()?!=vec!["first".to_owned(),"second".to_owned()]{return Err("SAFEARRAY(VARIANT) regression".into())}
+  let mut bad=Val::int(42);check(SafeArrayPutElement(a,&5,(&mut bad.0 as *mut RawVar).cast()),"mixed variant put")?;
+  if array.list().is_ok()||Val::int(1).list().is_ok(){return Err("Non-string array accepted".into())}
+ }
+ // Exercise real WMI provider array representation as well.
+ let os=one(s.query("SELECT MUILanguages FROM Win32_OperatingSystem")?,"OS languages")?;
+ if os.list("MUILanguages")?.is_empty(){return Err("WMI OS language array empty".into())}
+ Ok(())
 }

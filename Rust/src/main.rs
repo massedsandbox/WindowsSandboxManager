@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.6 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.7 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -178,7 +178,7 @@ mod win {
     unsafe fn chrome(h:H){let (_,side,_,accent)=palette((*APP).winter);let margins=[0;4];DwmExtendFrameIntoClientArea(h,&margins);for (a,v) in [(38,1),(20,1),(34,accent),(35,side),(36,rgb(235,248,248))]{DwmSetWindowAttribute(h,a,&v,4);}}
     unsafe fn copy_clip(h:H,s:&str)->io::Result<()>{let w=wide(s);let mem=GlobalAlloc(2,w.len()*2);if mem==0{return Err(io::Error::last_os_error())}let p=GlobalLock(mem);if p.is_null(){GlobalFree(mem);return Err(io::Error::last_os_error())}ptr::copy_nonoverlapping(w.as_ptr(),p.cast::<u16>(),w.len());GlobalUnlock(mem);if OpenClipboard(h)==0{GlobalFree(mem);return Err(io::Error::last_os_error())}let ok=EmptyClipboard()!=0&&SetClipboardData(13,mem)!=0;CloseClipboard();if !ok{GlobalFree(mem);return Err(io::Error::last_os_error())}Ok(())}
     struct Control {h:H,id:usize,group:u8,x:i32,y:i32,w:i32,height:i32}
-    enum WorkerEvent{Progress(String),Pick(Vec<media::Choice>,SyncSender<Option<u32>>),Switches(Vec<String>),CancelEnabled(bool),ConfirmBasic(SyncSender<bool>),Done(Result<String,String>,usize),Monitor(Result<(bool,String),String>)}
+    enum WorkerEvent{Progress(String),Pick(Vec<media::Choice>,SyncSender<Option<u32>>),Switches(Vec<String>),CancelEnabled(bool),ConfirmBasic(SyncSender<bool>),ConfirmRetry(PathBuf,SyncSender<bool>),Done(Result<String,String>,usize),Monitor(Result<(bool,String),String>)}
     struct Request{mode:String,ram:u64,cpu:u64,capacity:u64,budget:u64,net:bool,switch:String,reset:bool,fixed:bool,path:Option<PathBuf>,cam:bool,mic:bool,files:bool,url:String,hash:String}
     struct App {
         hwnd:H, instance:H, controls:Vec<Control>, tab:usize, selected_hv:usize, last_system:usize, built:u8, remember_window:bool, remember_system:bool,
@@ -247,7 +247,7 @@ mod win {
         if !valid_ram(ram,total){return Err(io::Error::new(io::ErrorKind::InvalidInput,format!("{}: 1..{total} MiB",tr("ОЗУ хоста","ОЗП хоста","Host RAM"))));}
         Ok(if ram_warning(h,ram,free,2048){Some(ram)}else{None})
     }
-    pub fn resource_self_test()->bool{valid_ram(512,7965)&&valid_ram(2048,7965)&&valid_ram(7965,7965)&&!valid_ram(7966,7965)&&!valid_ram(0,7965)&&sandbox_process("WindowsSandboxRemoteSession.exe")&&sandbox_process("vmmemWindowsSandbox")&&!sandbox_process("WindowsSandboxServer.exe")&&!sandbox_process("vmwp.exe")}
+    pub fn resource_self_test()->bool{(unsafe{LoadIconW(GetModuleHandleW(ptr::null()),1 as *const u16)!=0})&&valid_ram(512,7965)&&valid_ram(2048,7965)&&valid_ram(7965,7965)&&!valid_ram(7966,7965)&&!valid_ram(0,7965)&&sandbox_process("WindowsSandboxRemoteSession.exe")&&sandbox_process("vmmemWindowsSandbox")&&!sandbox_process("WindowsSandboxServer.exe")&&!sandbox_process("vmwp.exe")}
     fn sandbox_process(name:&str)->bool{
         ["WindowsSandbox.exe","WindowsSandboxClient.exe","WindowsSandboxRemoteSession.exe","vmmemWindowsSandbox","vmmemWindowsSandbox.exe"].iter().any(|n|name.eq_ignore_ascii_case(n))
     }
@@ -572,9 +572,6 @@ mod win {
                 if id==HV_CHECK{return Ok(hyper::diagnostics());}
                 let _lock=hyper::lock()?;
                 if matches!(id,DBI_SCAN|DBI_BUILD){return dbi::from_media(&req.mode,&req.path.ok_or("Missing WIM/ISO")?,id==DBI_BUILD,&progress,&select,&cancel);}
-                // Fail before downloading another multi-GiB image if a profile
-                // or incomplete preparation already exists. Never overwrite it.
-                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET|TOOL_PREP_VHDX){hyper::check_new_folder(&req.mode)?;}
                 let _com=if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){None}else{Some(wmi::Apartment::init()?)};
                 let hv=if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){None}else{Some(Hv::new()?)};
                 if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){
@@ -585,6 +582,17 @@ mod win {
                     return Ok(format!("Verified image downloaded. Use a bootable ISO for installation; VHDX files can be imported, WIM files can be analyzed in Dynamic Base Lab.\n{}",path.display()))
                 }
                 let hv=hv.ok_or("Hyper-V initialization was not completed")?;
+                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET|TOOL_PREP_VHDX){
+                    if let Some(old)=hv.retry_candidate(&req.mode)?{
+                        let (sx,rx)=mpsc::sync_channel(1);tx.send(WorkerEvent::ConfirmRetry(old.clone(),sx)).map_err(hyper::err)?;
+                        if !rx.recv().map_err(hyper::err)?||cancel.load(Ordering::Relaxed){return Ok("Retry cancelled. The old profile is unchanged.".into())}
+                        // Recheck the old selection and VM state after approval.
+                        if hv.retry_candidate(&req.mode)?.as_ref()!=Some(&old){return Err("Profile changed; retry blocked".into())}
+                        let next=hyper::select_retry_folder(&req.mode)?;
+                        progress(format!("New attempt: {}. Old VM and files preserved: {}",next.display(),old.display()));
+                    }
+                    hyper::check_new_folder(&req.mode)?;
+                }
                 // The earlier error was a host policy prerequisite, not a
                 // missing VM. Ask on the UI thread; perform WMI only in worker.
                 if matches!(id,HV_GET|HV_MEDIA|TOOL_PREP_VHDX|GO_BACKEND|GO_LAB){
@@ -622,7 +630,7 @@ mod win {
                         if cancel.load(Ordering::Relaxed){return Err(format!("Cancelled; VM remains off, files preserved at {}",p.folder.display()))}
                         Ok(p)
                     })();
-                    let p=result.map_err(|e|format!("{e} | Download logs: {} | Profile: {}",stage.display(),hyper::root().map(|r|r.join(&req.mode).display().to_string()).unwrap_or_default()))?;
+                    let p=result.map_err(|e|format!("{e} | Download logs: {} | Profile: {}",stage.display(),hyper::profile_folder(&req.mode).map(|r|r.display().to_string()).unwrap_or_default()))?;
                     return Ok(format!("{}: verified VHDX prepared. No ISO, VM remains off. Start Hyper-V, check winver and first-run setup in the guest (network disabled), power off, then mark Setup complete.",p.name()))
                 }
                 if id==HV_SWITCHES{let mut switches=Vec::new();for sw in hv.scope.query("SELECT * FROM Msvm_VirtualEthernetSwitch")?{switches.push(sw.text("ElementName")?);}switches.sort();switches.dedup();tx.send(WorkerEvent::Switches(switches)).map_err(hyper::err)?;return Ok(String::new())}
@@ -637,11 +645,14 @@ mod win {
                     }else{0};
                     let official_iso=if id==HV_GET{
                         let base=root.parent().ok_or("Data path")?.join("Downloads");fs::create_dir_all(&base).map_err(hyper::err)?;hyper::safe_dir(&base)?;
-                        let d=base.join(hyper::unique());fs::create_dir(&d).map_err(hyper::err)?;
-                        progress("2/4 • Downloading Microsoft Evaluation ISO…".into());
-                        match download::get(&req.mode,&d,reserve,&progress,&cancel){
-                            Ok(iso)=>Some(iso),
-                            Err(e)=>{let _=fs::remove_dir(&d);return Err(format!("{e} | No VM was created. Retry or choose a trusted bootable ISO. Download folder: {}",d.display()))}
+                        if let Some(iso)=download::reuse_pinned(&req.mode,&base,reserve,&progress,&cancel)?{Some(iso)}
+                        else{
+                            let d=base.join(hyper::unique());fs::create_dir(&d).map_err(hyper::err)?;
+                            progress("2/4 • Downloading Microsoft Evaluation ISO…".into());
+                            match download::get(&req.mode,&d,reserve,&progress,&cancel){
+                                Ok(iso)=>Some(iso),
+                                Err(e)=>{let _=fs::remove_dir(&d);return Err(format!("{e} | No new VM was created. Retry or choose a trusted bootable ISO. Download folder: {}",d.display()))}
+                            }
                         }
                     }else{None};
                     if cancel.load(Ordering::Relaxed){return Err("Cancelled before creating VM. Completed download, if any, was preserved.".into())}
@@ -685,6 +696,12 @@ mod win {
             WorkerEvent::Pick(items,tx)=>{let selection=ask_choice(h,items);let _=tx.send(selection);},
             WorkerEvent::Switches(items)=>{if items.is_empty(){message(h,"No virtual switches found. Disable networking or create a switch in Hyper-V Manager.");}else{for (i,s) in items.iter().enumerate(){match MessageBoxW(h,wide(&format!("{} / {}\n{s}\nUse this switch?",i+1,items.len())).as_ptr(),wide("Hyper-V switch").as_ptr(),0x123){6=>{text(HV_SWITCH,s);break},7=>continue,_=>break}}}},
             WorkerEvent::CancelEnabled(v)=>{(*APP).cancel_enabled=v;render_operation();},
+            WorkerEvent::ConfirmRetry(old,tx)=>{
+                let prompt=format!("{}\n\n{}",
+                    tr("Найдена незавершённая VM. Создать новую попытку в отдельной папке? Старые диски и VM останутся нетронутыми. Лаунчер выберет новую попытку; старой VM управляйте через Hyper-V Manager. Все VM должны быть выключены.","Знайдено незавершену VM. Створити нову спробу в окремій папці? Старі диски та VM залишаться недоторканими; керуйте старою VM через Hyper-V Manager. Усі VM мають бути вимкнені.","Incomplete profile found. Create a fresh attempt in a separate folder? Old disks and VMs remain untouched. WSM will select the new attempt; manage the old VM via Hyper-V Manager. All VMs must be off."),
+                    old.display());
+                let yes=!(*APP).cancel.as_ref().map(|c|c.load(Ordering::Relaxed)).unwrap_or(false)&&MessageBoxW(h,wide(&prompt).as_ptr(),wide("Hyper-V • Retry").as_ptr(),0x134)==6;let _=tx.send(yes);
+            },
             WorkerEvent::ConfirmBasic(tx)=>{
                 let yes=!(*APP).cancel.as_ref().map(|c|c.load(Ordering::Relaxed)).unwrap_or(false)&&MessageBoxW(h,wide(tr(
                     "На хосте включён расширенный сеанс Hyper-V, даже если виртуальных машин нет. Для защиты дисков, камеры, микрофона и буфера обмена требуется обычный сеанс.\n\nОтключить «Разрешить расширенный сеанс» в глобальной политике Hyper-V? Это действует на ВСЕ VM этого компьютера. Лаунчер проверит, что они выключены; другие настройки не изменятся. Позже можно включить режим вручную в диспетчере Hyper-V.\n\nДа — отключить и продолжить; Нет — отменить операцию.",
@@ -736,7 +753,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.6 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.7 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -1092,8 +1109,8 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_NATIVE=>launch_native(h),LAB_NATIVE=>launch_lab(h,true),LAB_AUDIT=>launch_windows_audit(h,None),LAB_OPEN_LOGS=>open_guest_logs(h,false),LAB_DISK=>open_guest_logs(h,true),LAB_LEGACY=>launch_lab(h,false),LAB_RUN_APP=>{if let Some(p)=choose_file_filter(h,false,"Executable (*.exe)\0*.exe\0\0"){launch_windows_audit(h,Some(p))}else{Ok(())}},G_APP=>guest_launch_app(h,false),LAB_IMPORT=>import_log(h),
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
-                        PROFILE_FOLDER=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.join(mode((*APP).selected_hv));hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.6\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        PROFILE_FOLDER=>hyper::profile_folder(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|dir|{hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.7\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
@@ -1134,7 +1151,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.6 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.7 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());

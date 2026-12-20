@@ -8,7 +8,7 @@ pub fn err(e:impl std::fmt::Display)->String{e.to_string()}
 pub fn sys(name:&str)->R<PathBuf>{Ok(PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?).join("System32").join(name))}
 pub fn root()->R<PathBuf>{Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?).join("WindowsSandboxManagerRust").join("VMs"))}
 fn wide(p:&Path)->Vec<u16>{use std::os::windows::ffi::OsStrExt;p.as_os_str().encode_wide().chain(Some(0)).collect()}
-#[link(name="kernel32")]extern "system"{fn GetDriveTypeW(p:*const u16)->u32;fn GetDiskFreeSpaceExW(p:*const u16,a:*mut u64,b:*mut u64,c:*mut u64)->i32;fn GetVolumeInformationW(p:*const u16,n:*mut u16,nn:u32,serial:*mut u32,max:*mut u32,flags:*mut u32,fs:*mut u16,fsn:u32)->i32;fn MoveFileExW(old:*const u16,new:*const u16,flags:u32)->i32;fn GetCompressedFileSizeW(p:*const u16,high:*mut u32)->u32;}
+#[link(name="kernel32")]extern "system"{fn GetDriveTypeW(p:*const u16)->u32;fn GetDiskFreeSpaceExW(p:*const u16,a:*mut u64,b:*mut u64,c:*mut u64)->i32;fn GetVolumeInformationW(p:*const u16,n:*mut u16,nn:u32,serial:*mut u32,max:*mut u32,flags:*mut u32,fs:*mut u16,fsn:u32)->i32;fn MoveFileExW(old:*const u16,new:*const u16,flags:u32)->i32;fn GetCompressedFileSizeW(p:*const u16,high:*mut u32)->u32;fn SetLastError(code:u32);}
 pub fn safe_dir(p:&Path)->R<()>{
  let s=p.to_str().ok_or("Invalid path")?;
  if s.len()<3||s.as_bytes()[1]!=b':'||s.as_bytes()[2]!=b'\\'||!s.as_bytes()[0].is_ascii_alphabetic()||p.components().any(|x|matches!(x,std::path::Component::ParentDir|std::path::Component::CurDir)){return Err("Use a local absolute disk path".into())}
@@ -27,7 +27,7 @@ pub fn move_new(source:&Path,dest:&Path)->R<()>{
  if unsafe{MoveFileExW(wide(source).as_ptr(),wide(dest).as_ptr(),8)}==0{return Err(err(std::io::Error::last_os_error()))}
  safe_file(dest)?;Ok(())
 }
-fn allocated_size(p:&Path)->R<u64>{let mut high=0;let low=unsafe{GetCompressedFileSizeW(wide(p).as_ptr(),&mut high)};if low==u32::MAX{return Err("Cannot measure allocated file size".into())}Ok((high as u64)<<32|low as u64)}
+fn allocated_size(p:&Path)->R<u64>{let mut high=0;let path=wide(p);let low=unsafe{SetLastError(0);GetCompressedFileSizeW(path.as_ptr(),&mut high)};if low==u32::MAX&&std::io::Error::last_os_error().raw_os_error().unwrap_or(0)!=0{return Err("Cannot measure allocated file size".into())}Ok((high as u64)<<32|low as u64)}
 fn folder_size(p:&Path)->R<u64>{safe_dir(p)?;folder_size_inner(p)}
 fn folder_size_inner(p:&Path)->R<u64>{let mut total=0u64;for e in fs::read_dir(p).map_err(err)?{let p=e.map_err(err)?.path();let m=fs::symlink_metadata(&p).map_err(err)?;if m.file_attributes()&0x400!=0{return Err("Unexpected reparse point in VM folder".into())}total=total.checked_add(if m.is_dir(){folder_size_inner(&p)?}else if m.is_file(){allocated_size(&p)?}else{return Err("Unexpected VM folder object".into())}).ok_or("Size overflow")?;}Ok(total)}
 pub fn budget(used:u64,limit:u64)->R<()> {if limit>0&&used>=limit.saturating_sub((limit/10).clamp(GB/4,2*GB)){Err(format!("Host budget reached: {:.2} / {:.2} GiB (not a hard quota)",used as f64/GB as f64,limit as f64/GB as f64))}else{Ok(())}}
@@ -35,9 +35,38 @@ pub fn unique()->String{format!("{}-{}",std::process::id(),SystemTime::now().dur
 fn mode_ok(m:&str)->bool{matches!(m,"win10"|"win11"|"win11-21h2")}
 fn safe_token(s:&str)->bool{!s.is_empty()&&s.len()<100&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')}
 pub fn lock()->R<fs::File>{let r=root()?;fs::create_dir_all(&r).map_err(err)?;safe_dir(&r)?;fs::OpenOptions::new().read(true).write(true).create(true).share_mode(0).open(r.join("operations.lock")).map_err(|e|format!("Another Rust VM operation may be in progress: {e}"))}
-pub fn check_new_folder(mode:&str)->R<PathBuf>{
+// A retry selects a NEW directory. Old disks/configs and even registered
+// VM objects are never renamed, detached, deleted, or overwritten.
+fn retry_name(mode:&str,name:&str)->bool{
+ mode_ok(mode)&&name.strip_prefix(&format!("{mode}-retry-")).map(safe_token)==Some(true)
+}
+pub fn profile_folder(mode:&str)->R<PathBuf>{
  if !mode_ok(mode){return Err("Invalid profile".into())}
- let p=root()?.join(mode);
+ let root=root()?;let marker=root.join(format!("{mode}.active"));
+ match fs::symlink_metadata(&marker){
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(root.join(mode)),
+  Err(e)=>Err(err(e)),
+  Ok(_)=>{
+   if safe_file(&marker)?.len()>200{return Err("Invalid active-profile selection".into())}
+   let name=fs::read_to_string(&marker).map_err(err)?;
+   if !retry_name(mode,&name){return Err("Invalid active-profile selection".into())}
+   Ok(root.join(name))
+  }
+ }
+}
+pub fn select_retry_folder(mode:&str)->R<PathBuf>{
+ let root=root()?;safe_dir(&root)?;
+ let name=format!("{mode}-retry-{}",unique());if !retry_name(mode,&name){return Err("Invalid profile".into())}
+ let next=root.join(&name);if next.exists(){return Err("Retry directory collision".into())}
+ let target=root.join(format!("{mode}.active"));if target.exists(){safe_file(&target)?;}
+ let tmp=root.join(format!("retry-{}.tmp",unique()));
+ let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(err)?;
+ f.write_all(name.as_bytes()).map_err(err)?;f.sync_all().map_err(err)?;drop(f);
+ if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&target).as_ptr(),1|8)}==0{return Err(err(std::io::Error::last_os_error()))}
+ Ok(next)
+}
+pub fn check_new_folder(mode:&str)->R<PathBuf>{
+ let p=profile_folder(mode)?;
  match fs::symlink_metadata(&p){
   Ok(_)=>Err(format!("Profile directory already exists: {}. No files overwritten. If this is a failed preparation, keep it as a backup; only move it after verifying no registered VM or mounted virtual disk uses it.",p.display())),
   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(p),
@@ -56,8 +85,8 @@ impl Profile{
  pub fn disk(&self)->PathBuf{self.folder.join("system.vhdx")}
  pub fn used(&self)->R<u64>{let n=folder_size(&self.folder)?;if let Some(p)=&self.parent{Ok(n.checked_add(size(p)?).ok_or("Size overflow")?)}else{Ok(n)}}
  pub fn check_parent(&self)->R<()> {if let Some(p)=&self.parent{let m=safe_file(p)?;if m.len()!=self.parent_len||m.last_write_time()!=self.parent_write{return Err("Base VHDX was modified; launch blocked".into());}}Ok(())}
- pub fn save(&self)->R<()> {safe_dir(&self.folder)?;let parent=self.parent.as_ref().map(|p|p.to_str().unwrap_or("")).unwrap_or("");if parent.contains(['\n','\r']){return Err("Invalid parent path".into())}let data=format!("WSM-RUST-1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",self.mode,self.id,self.tag,parent,self.parent_len,self.parent_write,self.ready as u8,self.capacity,self.budget,self.fixed as u8,self.snapshot,self.lab as u8,self.maintenance as u8);let tmp=self.folder.join(format!("profile-{}.tmp",unique()));let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(err)?;f.write_all(data.as_bytes()).map_err(err)?;f.sync_all().map_err(err)?;drop(f);let dst=self.folder.join("profile.txt");if dst.exists(){safe_file(&dst)?;}if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&dst).as_ptr(),1|8)}==0{return Err(err(std::io::Error::last_os_error()));}Ok(())}
- pub fn load(mode:&str)->R<Self>{if !mode_ok(mode){return Err("Invalid profile".into())}let folder=root()?.join(mode);let path=folder.join("profile.txt");if safe_file(&path)?.len()>16384{return Err("Invalid profile file".into())}let s=fs::read_to_string(path).map_err(err)?;let a:Vec<_>=s.lines().collect();if a.len()!=14||a[0]!="WSM-RUST-1"||a[1]!=mode||!safe_token(a[2])||!safe_token(a[3]){return Err("Profile invalid".into())}fn n(s:&str)->R<u64>{s.parse().map_err(err)}fn b(s:&str)->R<bool>{match s{"0"=>Ok(false),"1"=>Ok(true),_=>Err("Invalid boolean".into())}}Ok(Self{mode:mode.into(),id:a[2].into(),tag:a[3].into(),folder,parent:if a[4].is_empty(){None}else{Some(PathBuf::from(a[4]))},parent_len:n(a[5])?,parent_write:n(a[6])?,ready:b(a[7])?,capacity:n(a[8])?,budget:n(a[9])?,fixed:b(a[10])?,snapshot:a[11].into(),lab:b(a[12])?,maintenance:b(a[13])?})}
+ pub fn save(&self)->R<()> {safe_dir(&self.folder)?;let parent=match &self.parent{Some(p)=>p.to_str().ok_or("Invalid parent path encoding")?,None=>""};if parent.contains(['\n','\r']){return Err("Invalid parent path".into())}let data=format!("WSM-RUST-1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",self.mode,self.id,self.tag,parent,self.parent_len,self.parent_write,self.ready as u8,self.capacity,self.budget,self.fixed as u8,self.snapshot,self.lab as u8,self.maintenance as u8);let tmp=self.folder.join(format!("profile-{}.tmp",unique()));let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(err)?;f.write_all(data.as_bytes()).map_err(err)?;f.sync_all().map_err(err)?;drop(f);let dst=self.folder.join("profile.txt");if dst.exists(){safe_file(&dst)?;}if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&dst).as_ptr(),1|8)}==0{return Err(err(std::io::Error::last_os_error()));}Ok(())}
+ pub fn load(mode:&str)->R<Self>{if !mode_ok(mode){return Err("Invalid profile".into())}let folder=profile_folder(mode)?;let path=folder.join("profile.txt");if safe_file(&path)?.len()>16384{return Err("Invalid profile file".into())}let s=fs::read_to_string(path).map_err(err)?;let a:Vec<_>=s.lines().collect();if a.len()!=14||a[0]!="WSM-RUST-1"||a[1]!=mode||!safe_token(a[2])||!safe_token(a[3]){return Err("Profile invalid".into())}fn n(s:&str)->R<u64>{s.parse().map_err(err)}fn b(s:&str)->R<bool>{match s{"0"=>Ok(false),"1"=>Ok(true),_=>Err("Invalid boolean".into())}}Ok(Self{mode:mode.into(),id:a[2].into(),tag:a[3].into(),folder,parent:if a[4].is_empty(){None}else{Some(PathBuf::from(a[4]))},parent_len:n(a[5])?,parent_write:n(a[6])?,ready:b(a[7])?,capacity:n(a[8])?,budget:n(a[9])?,fixed:b(a[10])?,snapshot:a[11].into(),lab:b(a[12])?,maintenance:b(a[13])?})}
 }
 // Read-only SCM diagnostics. The launcher never starts/stops system services
 // or changes feature state, UAC, or WMI access-control settings by itself.
@@ -109,14 +138,15 @@ fn verify_idle_inventory(rows:&[(String,Option<u64>)])->R<()>{
  for (caption,state) in rows{
   match caption.as_str(){
    "Hosting Computer System"=>hosts+=1,
-   "Virtual Machine"=>if *state!=Some(3){return Err("Power off all Hyper-V VMs (and close Windows Sandbox if running) before changing the host Enhanced Session policy. No policy change attempted.".into())},
-   _=>return Err("Unknown Hyper-V system type; no policy change attempted".into()),
+   "Virtual Machine"=>if *state!=Some(3){return Err("Power off all Hyper-V VMs (and close Windows Sandbox if running) before proceeding. No changes attempted.".into())},
+   _=>return Err("Unknown Hyper-V system type; no changes attempted".into()),
   }
  }
- if hosts!=1{return Err("Cannot verify a single Hyper-V host; no policy change attempted".into())}
+ if hosts!=1{return Err("Cannot verify a single Hyper-V host; no changes attempted".into())}
  Ok(())
 }
 pub fn self_test()->bool{
+ if !retry_name("win10","win10-retry-123-456")||retry_name("win10","win10-retry-..\\bad")||retry_name("win10","win11-retry-123")||retry_name("bogus","bogus-retry-123"){return false}
  let host=("Hosting Computer System".to_owned(),None);
  let vm=|s|("Virtual Machine".to_owned(),s);
  if verify_idle_inventory(&[host.clone()]).is_err()||verify_idle_inventory(&[host.clone(),vm(Some(3))]).is_err()||verify_idle_inventory(&[host.clone(),vm(Some(2))]).is_ok()||verify_idle_inventory(&[host.clone(),vm(None)]).is_ok()||verify_idle_inventory(&[]).is_ok()||verify_idle_inventory(&[host.clone(),host.clone()]).is_ok()||verify_idle_inventory(&[host,("Unexpected".to_owned(),None)]).is_ok(){return false}
@@ -183,16 +213,17 @@ impl Hv{
   d.set("ElementName",Val::string(&name)?)?;d.set("VirtualSystemSubType",Val::string("Microsoft:Hyper-V:SubType:2")?)?;d.set("Notes",Val::strings(&[marker])?)?;
   let root=folder.to_str().ok_or("Invalid VM folder")?;
   for k in ["ConfigurationDataRoot","SnapshotDataRoot","SwapFileDataRoot"]{d.set(k,Val::string(root)?)?;}
-  if d.value("AutomaticSnapshotsEnabled").is_ok(){d.set("AutomaticSnapshotsEnabled",Val::bool(false))?;}d.set("SecureBootEnabled",Val::bool(true))?;
+  if d.value("AutomaticSnapshotsEnabled").is_ok(){d.set("AutomaticSnapshotsEnabled",Val::bool(false))?;}d.set("SecureBootEnabled",Val::bool(true))?;d.set("AutomaticStartupAction",Val::int(2))?;
   self.scope.method(&self.svc,"DefineSystem",vec![("SystemSettings",Val::string(&d.xml()?)?)])?;
   let vm=one(self.scope.query(&format!("SELECT * FROM Msvm_ComputerSystem WHERE ElementName={}",quote(&name)))?,"created VM")?;
   let (len,write)=if let Some(a)=&parent{let m=safe_file(a)?;(m.len(),m.last_write_time())}else{(0,0)};
   let p=Profile{mode:mode.into(),id:vm.text("Name")?,tag,folder,parent,parent_len:len,parent_write:write,ready:false,capacity,budget:budget_,fixed,snapshot:String::new(),lab:false,maintenance:true};
   p.save()?; // incomplete profiles cannot start
   let vm=self.require_off(&p)?;let sd=self.settings(&vm)?;
-  if sd.value("AutomaticSnapshotsEnabled").is_ok(){sd.set("AutomaticSnapshotsEnabled",Val::bool(false))?;}
+  if sd.value("AutomaticSnapshotsEnabled").is_ok(){sd.set("AutomaticSnapshotsEnabled",Val::bool(false))?;}sd.set("AutomaticStartupAction",Val::int(2))?;
   self.scope.method(&self.svc,"ModifySystemSettings",vec![("SystemSettings",Val::string(&sd.xml()?)?)])?;
   if let Ok(v)=self.settings(&vm)?.value("AutomaticSnapshotsEnabled"){if v.boolean()?{return Err("Automatic checkpoints not disabled".into())}}
+  if self.settings(&vm)?.num("AutomaticStartupAction")?!=2{return Err("Automatic VM startup not disabled".into())}
   self.set_resources(&p,ram,cpu)?;
   const RAS:&str="Msvm_ResourceAllocationSettingData";const SCSI:&str="Microsoft:Hyper-V:Synthetic SCSI Controller";const DRIVE:&str="Microsoft:Hyper-V:Synthetic Disk Drive";const STORE:&str="Msvm_StorageAllocationSettingData";const DISK:&str="Microsoft:Hyper-V:Virtual Hard Disk";
   let controllers=self.resources(&vm,RAS)?.into_iter().filter(|r|r.text("ResourceSubType").ok().as_deref()==Some(SCSI)).collect::<Vec<_>>();
@@ -224,6 +255,32 @@ impl Hv{
   if !self.snapshots(p)?.is_empty()||!same(&self.active_disk(p)?,&p.disk()){return Err("Restoration not verified; start blocked".into())}p.snapshot.clear();p.lab=false;p.save()
  }
  pub fn active_disk(&self,p:&Profile)->R<PathBuf>{let vm=self.require_off(p)?;let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;let files=r.list("HostResource")?;if files.len()!=1{return Err("Ambiguous disk allocation".into())}let path=PathBuf::from(&files[0]);safe_file(&path)?;if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||!matches!(path.extension().and_then(|s|s.to_str()),Some("vhdx"|"avhdx")){return Err("Disk outside owned folder".into())}Ok(path)}
+ pub fn all_vms_off(&self)->R<()>{
+  let mut rows=Vec::new();
+  for vm in self.scope.query("SELECT * FROM Msvm_ComputerSystem")?{
+   let caption=vm.text("Caption")?;
+   let state=if caption=="Virtual Machine"{Some(vm.num("EnabledState")?)}else{None};
+   rows.push((caption,state));
+  }
+  verify_idle_inventory(&rows)
+ }
+ // An incomplete profile can be left untouched and replaced as the active
+ // selection only when no VM is running. Ready profiles never qualify.
+ pub fn retry_candidate(&self,mode:&str)->R<Option<PathBuf>>{
+  let old=profile_folder(mode)?;
+  match fs::symlink_metadata(&old){
+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+   Err(e)=>return Err(err(e)),
+   Ok(_)=>safe_dir(&old)?,
+  }
+  match fs::symlink_metadata(old.join("profile.txt")){
+   Ok(_)=>{let p=Profile::load(mode)?;if p.ready||p.lab||!p.snapshot.is_empty(){return Err("Existing ready/protected profile. Use it instead; no replacement allowed.".into())}},
+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+   Err(e)=>return Err(err(e)),
+  }
+  self.all_vms_off()?;
+  Ok(Some(old))
+ }
  pub fn enhanced_allowed(&self)->R<bool>{self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?.boolean("EnhancedSessionModeEnabled")}
  pub fn basic(&self)->R<()>{
   if self.enhanced_allowed()?{return Err("Enhanced Session is enabled on the host. Basic Session is required to prevent local-device redirection. Turn it off in Hyper-V Settings > Enhanced Session Mode Policy, or approve WSM's one-time confirmation when starting an operation.".into())}Ok(())
@@ -235,13 +292,7 @@ impl Hv{
   if !self.enhanced_allowed()?{return Ok(())}
   // Msvm_ComputerSystem enumerates both the physical host and VMs. Verify
   // the documented captions; any unknown state is a reason to stop.
-  let mut rows=Vec::new();
-  for vm in self.scope.query("SELECT * FROM Msvm_ComputerSystem")?{
-   let caption=vm.text("Caption")?;
-   let state=if caption=="Virtual Machine"{Some(vm.num("EnabledState")?)}else{None};
-   rows.push((caption,state));
-  }
-  verify_idle_inventory(&rows)?;
+  self.all_vms_off()?;
   let setting=self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?;
   if !setting.boolean("EnhancedSessionModeEnabled")?{return Ok(())}
   setting.set("EnhancedSessionModeEnabled",Val::bool(false))?;
