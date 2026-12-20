@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.2 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.3 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -18,6 +18,7 @@ mod lab;
 #[cfg(windows)] mod sandbox;
 #[cfg(windows)] mod native_audit;
 #[cfg(windows)] mod compat_observer;
+#[cfg(windows)] mod hover;
 #[cfg(windows)]
 mod win {
     use std::{fs, io, mem, os::windows::ffi::{OsStrExt,OsStringExt}, os::windows::fs::MetadataExt, ffi::OsString, path::{Path, PathBuf}, ptr, time::{Instant,SystemTime,UNIX_EPOCH},sync::{Arc,atomic::{AtomicBool,Ordering}}};
@@ -181,7 +182,7 @@ mod win {
         hwnd:H, instance:H, controls:Vec<Control>, tab:usize, selected_hv:usize, last_system:usize, built:u8, remember_window:bool, remember_system:bool,
         bg:H, side:H, edit:H, accent:H, font:H, title_font:H,
         glass:bool, quality:usize, icon:H, animated:bool, marker:f64, from:f64, to:f64, beginning:Instant,
-        lang:usize,winter:bool,snow:bool,snow_phase:u32,hover_anim:bool,hover_id:usize,hover_out:usize,hover_clock:Instant,
+        lang:usize,winter:bool,snow:bool,snow_phase:u32,hover_anim:bool,hover:crate::hover::Hover,
         wallpaper:Option<PathBuf>,guest:bool,lab_status_rx:Option<Receiver<(usize,u8)>>,lab_attach_rx:Option<Receiver<Result<(),String>>>,lab_native:Option<bool>,lab_hv:u8,entries:Vec<Entry>,log_limited:bool,worker:Option<Receiver<WorkerEvent>>,monitor:Option<Receiver<WorkerEvent>>,cancel:Option<Arc<AtomicBool>>,cancel_enabled:bool,operation_target:usize,last_status:String,last_error:String,budget_watch:bool,auto_guest:bool,guest_tripped:bool,file_limit:usize,acl_limit:usize,changes:HashMap<String,Instant>,acls:HashMap<String,Instant>,observer:Option<Observer>,full:bool,placement:Option<Placement>,style:isize,
     }
     // The pointer is accessed only on the single window/message-loop thread.
@@ -695,7 +696,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.2 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.3 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -841,7 +842,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         layout((*APP).hwnd);
     }
     unsafe fn select(h:H,id:usize){
-        if id==(*APP).tab{return;}if (*APP).worker.is_some()&&(102..=104).contains(&id){return;}
+        if id==(*APP).tab{return;}if (*APP).worker.is_some()&&(102..=104).contains(&id){return;}clear_hover();
         (*APP).tab=id;if (101..=104).contains(&id){(*APP).last_system=id;}if (102..=104).contains(&id){let prev=(*APP).selected_hv;(*APP).selected_hv=id;if prev!=id{(*APP).lab_hv=0;text(HV_CAP,if id==102{"40"}else{"64"});text(HV_STATE,"");}}
         (*APP).from=(*APP).marker;(*APP).to=108.0+((id-TAB_FIRST) as f64)*60.0;(*APP).beginning=Instant::now();
         if (*APP).animated{SetTimer(h,1,16,0);}else{(*APP).marker=(*APP).to;KillTimer(h,1);}
@@ -872,15 +873,29 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             SetWindowPos(h,0,0,0,0,0,0x27);SetWindowPlacement(h,&p);text(FULL,"F11");
         }
     }
+    unsafe fn repaint_hover(ids:Vec<usize>){for id in ids{let h=get(id);if h!=0{InvalidateRect(h,ptr::null(),0);}}}
+    unsafe fn clear_hover(){
+        let ids=(&mut (*APP).hover).clear();
+        KillTimer((*APP).hwnd,3);repaint_hover(ids);
+    }
+    unsafe fn hover_change(next:usize){
+        let animate=(*APP).hover_anim;
+        let ids=(&mut (*APP).hover).change(next,Instant::now(),animate);
+        repaint_hover(ids);
+        if (&(*APP).hover).active(){
+            if SetTimer((*APP).hwnd,3,16,0)==0{
+                // If the timer cannot start, finish all transitions at once.
+                let ids=(&mut (*APP).hover).tick(Instant::now()+std::time::Duration::from_millis(210));repaint_hover(ids);
+            }
+        }else{KillTimer((*APP).hwnd,3);}
+    }
     unsafe extern "system" fn button_proc(h:H,m:u32,w:W,l:L,id:usize,_data:usize)->L{
         if !APP.is_null(){
-            if m==0x200&&(*APP).hover_id!=id{
-                (*APP).hover_out=(*APP).hover_id;(*APP).hover_id=id;(*APP).hover_clock=Instant::now();
-                let mut t=TrackMouse{size:mem::size_of::<TrackMouse>() as u32,flags:2,hwnd:h,hover_time:0};TrackMouseEvent(&mut t);
-                if (*APP).hover_anim{SetTimer((*APP).hwnd,3,16,0);}else{let old=get((*APP).hover_out);if old!=0{InvalidateRect(old,ptr::null(),0);}InvalidateRect(h,ptr::null(),0);}
-            }else if m==0x2a3&&(*APP).hover_id==id{
-                (*APP).hover_out=id;(*APP).hover_id=0;(*APP).hover_clock=Instant::now();
-                if (*APP).hover_anim{SetTimer((*APP).hwnd,3,16,0);}else{let old=get((*APP).hover_out);if old!=0{InvalidateRect(old,ptr::null(),0);}InvalidateRect(h,ptr::null(),0);}
+            if m==0x200&&(*APP).hover.current!=id{
+                let mut t=TrackMouse{size:mem::size_of::<TrackMouse>() as u32,flags:2,hwnd:h,hover_time:0};
+                if TrackMouseEvent(&mut t)!=0{hover_change(id);}
+            }else if (m==0x2a3||(m==0x18&&w==0)||(m==0x0a&&w==0)||m==0x1f||m==0x82)&&(*APP).hover.current==id{
+                hover_change(0);
             }
             if m==0x82{RemoveWindowSubclass(h,Some(button_proc),id);}
         }DefSubclassProc(h,m,w,l)
@@ -920,8 +935,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let pressed=d.state&1!=0;let disabled=d.state&4!=0&&id!=PREVIEW;
         let mut r=d.rect;FillRect(d.dc,&r,if sidebar{app.side}else{app.bg});r.left+=1;r.top+=1;r.right-=1;r.bottom-=1;
         let danger=matches!(id,HV_EMERGENCY|LAB_EMERGENCY|CANCEL_WORK);let mut fill=if disabled{rgb(24,36,48)}else if danger{rgb(115,39,52)}else if primary{rgb(24,94,105)}else{rgb(28,49,65)};
-        let elapsed=(app.hover_clock.elapsed().as_secs_f64()/0.21).min(1.0);let ease=elapsed*elapsed*(3.0-2.0*elapsed);
-        let hover=if disabled{0.0}else if app.hover_id==id{if app.hover_anim{ease}else{1.0}}else if app.hover_out==id&&app.hover_anim{1.0-ease}else{0.0};
+        let hover=if disabled{0.0}else{app.hover.level(id,Instant::now())};
         if pressed{fill=blend(fill,rgb(0,0,0),20);}else{fill=blend(fill,rgb(255,255,255),(hover*14.0) as u32);}
         let edge=if on{rgb(101,222,199)}else{blend(rgb(62,89,108),palette(app.winter).3,(hover*75.0) as u32)};
         draw_glass(d.dc,r,fill,edge,app.glass,app.quality);
@@ -937,6 +951,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             WM_GETMINMAXINFO=>{if l!=0{let mm=&mut *(l as *mut MinMax);mm.min_track.x=900;mm.min_track.y=625;}0}
             WM_DRAWITEM=>{if l!=0{draw_button(&*(l as *const DrawItem));return 1;}0}
             WM_SIZE=>{layout(h);update_snow();0}
+            0x0006=>{if w&0xffff==0{clear_hover();}DefWindowProcW(h,m,w,l)}
             WM_ERASEBKGND=>1,
             WM_PAINT=>{
                 let mut p:Paint=mem::zeroed();let dc=BeginPaint(h,&mut p);
@@ -977,7 +992,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                     if let Err(e)=store_glass((*APP).glass,(*APP).quality){message(h,&e.to_string());}update_view();
                 }else if id==ANIM||id==HOVER||id==WINTER||id==SNOW{
                     if id==ANIM{(*APP).animated=checked(ANIM);let _=store_pref("rust-animation.txt",if (*APP).animated{"on"}else{"off"});if !(*APP).animated{KillTimer(h,1);(*APP).marker=(*APP).to;}}
-                    if id==HOVER{(*APP).hover_anim=checked(HOVER);let _=store_pref("hover-animation.txt",if (*APP).hover_anim{"on"}else{"off"});}
+                    if id==HOVER{clear_hover();(*APP).hover_anim=checked(HOVER);let _=store_pref("hover-animation.txt",if (*APP).hover_anim{"on"}else{"off"});}
                     if id==WINTER{(*APP).winter=checked(WINTER);let _=store_pref("theme.txt",if (*APP).winter{"winter"}else{"dark"});theme();}
                     if id==SNOW{(*APP).snow=checked(SNOW);let _=store_pref("snow-animation.txt",if (*APP).snow{"on"}else{"off"});update_snow();}
                     update_view();
@@ -989,7 +1004,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.join(mode((*APP).selected_hv));hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.2\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.3\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
@@ -1002,7 +1017,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                 match w{
                     1=>{let t=((*APP).beginning.elapsed().as_secs_f64()/0.28).min(1.0);let e=1.0-(1.0-t).powi(3);(*APP).marker=(*APP).from+((*APP).to-(*APP).from)*e;if t>=1.0{KillTimer(h,1);}InvalidateRect(h,ptr::null(),0);}
                     2=>drain_observer(),
-                    3=>{let a=get((*APP).hover_id);let b=get((*APP).hover_out);if a!=0{InvalidateRect(a,ptr::null(),0);}if b!=0{InvalidateRect(b,ptr::null(),0);}if (*APP).hover_clock.elapsed().as_millis()>=210{KillTimer(h,3);(*APP).hover_out=0;}}
+                    3=>{let ids=(&mut (*APP).hover).tick(Instant::now());repaint_hover(ids);if !(&(*APP).hover).active(){KillTimer(h,3);}}
                     4=>{(*APP).snow_phase=(*APP).snow_phase.wrapping_add(1);let mut r:Rect=mem::zeroed();GetClientRect(h,&mut r);let s=r.bottom as f64/650.0;let area=Rect{left:0,top:(504.0*s)as i32,right:(r.right as f64*0.266)as i32,bottom:(521.0*s)as i32};InvalidateRect(h,&area,0);}
                     5=>worker_poll(h),6=>budget_poll(h),7=>lab_status_poll(),8=>lab_status_result(),9=>lab_attach_result(h),
                     _=>{}
@@ -1030,7 +1045,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.2 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.3 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -1039,7 +1054,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let lang=pref("language.txt").and_then(|s|s.parse().ok()).filter(|v:&usize|*v<=2).unwrap_or(0);
         let winter=pref("theme.txt").map(|s|s!="dark").unwrap_or(true);let snow=flag("snow-animation.txt",true);let hover_anim=flag("hover-animation.txt",true);
         let (bg,side,edit,accent)=palette(winter);
-        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab,selected_hv:hv,last_system:tab,built:0,remember_window,remember_system,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:position,from:position,to:position,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover_id:0,hover_out:0,hover_clock:Instant::now(),wallpaper:None,guest,lab_status_rx:None,lab_attach_rx:None,lab_native:None,lab_hv:0,entries:Vec::new(),log_limited:false,worker:None,monitor:None,cancel:None,cancel_enabled:false,operation_target:102,last_status:String::new(),last_error:String::new(),budget_watch:false,auto_guest:false,guest_tripped:false,file_limit:100,acl_limit:20,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
+        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab,selected_hv:hv,last_system:tab,built:0,remember_window,remember_system,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:position,from:position,to:position,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover:crate::hover::Hover::default(),wallpaper:None,guest,lab_status_rx:None,lab_attach_rx:None,lab_native:None,lab_hv:0,entries:Vec::new(),log_limited:false,worker:None,monitor:None,cancel:None,cancel_enabled:false,operation_target:102,last_status:String::new(),last_error:String::new(),budget_watch:false,auto_guest:false,guest_tripped:false,file_limit:100,acl_limit:20,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
         initialise();chrome(h);ShowWindow(h,window.2);UpdateWindow(h);
         if smoke{let n=(&(*APP).controls).len();let elapsed=start.elapsed().as_millis();let cold=(*APP).built==NATIVE&&n<=32;
             for id in 101..=107{select(h,id);}let warm=(&(*APP).controls).len();
@@ -1049,8 +1064,8 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             let original=(*APP).selected_hv;set_busy(true);select(h,if original==102{103}else{102});let pinned=(*APP).selected_hv==original;
             select(h,106);request_cancel();let cancelled=(*APP).cancel.as_ref().unwrap().load(Ordering::Relaxed);
             (*APP).worker=None;(*APP).cancel=None;(*APP).cancel_enabled=false;set_busy(false);
-            let ok=cold&&reuse&&pinned&&cancelled;
-            let _=fs::write(std::env::temp_dir().join("wsm-rust-ui-test.txt"),format!("Cold UI: {n} controls, {elapsed} ms; all tabs: {warm} controls; no duplicate controls: {reuse}; target pinned: {pinned}; cancel works: {cancelled}; passed: {ok}"));
+            let hover_ok=crate::hover::self_test();let ok=cold&&reuse&&pinned&&cancelled&&hover_ok;
+            let _=fs::write(std::env::temp_dir().join("wsm-rust-ui-test.txt"),format!("Cold UI: {n} controls, {elapsed} ms; all tabs: {warm} controls; no duplicate controls: {reuse}; target pinned: {pinned}; cancel works: {cancelled}; rapid hover and final repaint: {hover_ok}; passed: {ok}"));
             DestroyWindow(h);std::process::exit(if ok{0}else{1});}
         if guest&&(native_lab_guest()||hyper_auto||native_app){
             if let Err(e)=guest_auto_observe(h,hyper_auto){log_add(Entry::new("WARNING",&format!("Automatic observer failed: {e}"),""));log_status(false);message(h,&format!("Automatic observer failed: {e}"));}
@@ -1066,6 +1081,6 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
     }
 }
 #[cfg(windows)]
-fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!lab::self_test()||!sandbox::self_test()||!native_audit::self_test()||!compat_observer::self_test()||!media::self_test()||!install::self_test()||!hyper::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
+fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!hover::self_test()||!lab::self_test()||!sandbox::self_test()||!native_audit::self_test()||!compat_observer::self_test()||!media::self_test()||!install::self_test()||!hyper::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
     if let Err(e)=&result{let _=std::fs::write(std::env::temp_dir().join("wsm-rust-self-test.txt"),e);}
     std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"||a=="--guest-lab-auto"||a=="--guest-lab-app"),args.iter().any(|a|a=="--ui-smoke-test"),args.iter().any(|a|a=="--guest-lab-auto"),args.iter().any(|a|a=="--guest-lab-app"));}}
