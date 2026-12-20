@@ -36,3 +36,17 @@ footer{display:flex;gap:24px;align-items:center;justify-content:space-between;bo
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important;animation:none!important}.primary:hover,.outline:hover{transform:none}}
 
 .image-status.available .status-dot{background:#50e0b5;box-shadow:0 0 12px #50e0b588}
+
+/* User-local source form. No third-party services, routes or account required. */
+.personal-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}
+.personal-card{background:linear-gradient(155deg,#16253a,#101b2c);border:1px solid var(--border);border-radius:var(--radius);padding:26px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.personal-card label{font-size:13px;font-weight:650;color:var(--muted);margin-top:5px}
+.personal-card input,.personal-card select{width:100%;min-width:0;border:1px solid #40556d;border-radius:10px;background:#0b1727;color:var(--text);padding:12px;font:inherit;box-sizing:border-box}
+.personal-card input:focus,.personal-card select:focus{outline:2px solid var(--cyan);outline-offset:2px}
+.personal-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:5px}
+.personal-actions button{font:inherit;cursor:pointer;text-align:center;justify-content:center;white-space:normal}
+.personal-status{min-height:2.6em;color:var(--muted);font-size:13px;overflow-wrap:anywhere;margin:5px 0 0}.personal-status[data-error="true"]{color:#ffb1ad}
+.personal-guide h3{margin:0 0 2px}.personal-guide ol{margin:0;padding-left:23px;color:var(--muted);line-height:1.6}.personal-guide li{margin-bottom:12px}
+.personal-privacy{padding:15px;border-radius:12px;background:#142d39;border:1px solid #35606b;margin-top:auto;color:#bde5e3}.personal-privacy p{font-size:13px;margin:6px 0 0;line-height:1.55}
+@media(max-width:850px){.personal-grid{grid-template-columns:1fr}.personal-card{padding:20px}}
+@media(max-width:480px){.personal-actions{grid-template-columns:1fr}.personal-card{padding:16px}}

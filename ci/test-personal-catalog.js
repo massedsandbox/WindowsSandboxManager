@@ -1,0 +1,11 @@
+"use strict";
+const assert=require("node:assert/strict");
+const {normalize,encode}=require("../docs/personal");
+const url="https://mega.nz/file/Abcdef_1#"+"A".repeat(43),hash="B".repeat(64);
+const e=normalize("win10",url,hash,"8388608000");
+assert.equal(e.bytes,8388608000);
+assert.equal(e.hash,hash.toLowerCase());
+assert.equal(encode(e),["WSM-IMAGE-CATALOG-2","win10",url,hash.toLowerCase(),"8388608000",""].join("\n"));
+for(const args of [["bad",url,hash,""],["win10",url.replace("file/","folder/"),hash,""],["win10","https://example.com/vhdx?token=secret",hash,""],["win10",url,"a",""],["win10",url,hash,"9"]])assert.throws(()=>normalize(...args));
+assert.equal(normalize("win11","https://example.com/test.vhdx",hash,"").bytes,0);
+console.log("Personal catalog source normalization and TXT format: passed");

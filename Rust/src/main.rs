@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.14 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.15 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -39,7 +39,7 @@ mod win {
     const WM_SETFONT:u32=0x30; const BM_GETCHECK:u32=0xf0; const BM_SETCHECK:u32=0xf1;
     const WS_CHILD:u32=0x40000000; const WS_VISIBLE:u32=0x10000000; const WS_TABSTOP:u32=0x10000;
     const WS_CLIPCHILDREN:u32=0x02000000; const WS_BORDER:u32=0x00800000; const WS_OVERLAPPEDWINDOW:u32=0x00cf0000;
-    const NATIVE:u8=1; const HYPER:u8=2; const LAB:u8=4; const SETTINGS:u8=8; const GUEST:u8=16; const TOOLS:u8=32; const CATALOG:u8=64; const ALL:u8=111; const OWNER:u32=0xb;
+    const NATIVE:u8=1; const HYPER:u8=2; const LAB:u8=4; const SETTINGS:u8=8; const GUEST:u8=16; const TOOLS:u8=32; const CATALOG:u8=64; const PERSONAL:u8=128; const ALL:u8=239; const OWNER:u32=0xb;
     const TAB_FIRST:usize=101; const HOST:usize=200; const TITLE:usize=201; const INFO:usize=202;
     const RAM:usize=203; const NET:usize=204; const CAM:usize=205; const MIC:usize=206; const CLIP:usize=207;
     const GO_NATIVE:usize=208; const GO_BACKEND:usize=209; const GO_LAB:usize=210; const ANIM:usize=211; const GLASS:usize=212; const LIGHT:usize=213; const NORMAL:usize=214; const BEAUTIFUL:usize=215; const PREVIEW:usize=216; const QUALITY:usize=217;
@@ -51,7 +51,7 @@ mod win {
     const HV_CAM:usize=290;const HV_MIC:usize=291;const HV_CLIP:usize=292;const HV_SWITCHES:usize=293;
     const TOOL_URL:usize=294;const TOOL_HASH:usize=295;const TOOL_VHDX:usize=296;const TOOL_WIM:usize=297;const TOOL_ESD:usize=298;const DBI_SCAN:usize=299;const DBI_BUILD:usize=300;const TOOL_STATUS:usize=301;const CANCEL_WORK:usize=302;const CLEAN_BASE:usize=303;const OPEN_DATA:usize=304;const COPY_DIAG:usize=305;const REM_WINDOW:usize=306;const REM_SYSTEM:usize=307;const GITHUB:usize=308;const LAB_FILTER:usize=309;const LAB_COMMAND:usize=310;const G_FILE_LIMIT:usize=311;const G_ACL_LIMIT:usize=312;
     const LAB_VM_STATUS:usize=317;const LAB_RUN_APP:usize=318;const G_APP:usize=319;const LAB_OPEN_LOGS:usize=320;const LAB_DISK:usize=321;const LAB_LEGACY:usize=322;const LAB_AUDIT:usize=323;const OP_STATUS:usize=324;const HV_CHECK:usize=325;const PROFILE_FOLDER:usize=326;const TOOL_PREP_VHDX:usize=327;const HV_DOWNLOAD:usize=328;const TOOL_AUTO:usize=329;const TOOL_ISO_SOURCE:usize=330;const TOOL_VM_SOURCE:usize=331;
-    const CAT_WIN10:usize=332;const CAT_WIN11:usize=333;const CAT_21H2:usize=334;const CAT_URL:usize=335;const CAT_HASH:usize=336;const CAT_STATE:usize=337;const CAT_SAVE:usize=338;const CAT_CLEAR:usize=339;const CAT_GET:usize=340;const CAT_FILE:usize=341;const CAT_IMPORT:usize=342;const CAT_ISO:usize=343;const CAT_EXPORT:usize=344;const CAT_PROGRESS:usize=345;const CAT_REMOTE:usize=348;const CAT_BUILD:usize=349;const CAT_RECOVER:usize=350;
+    const CAT_WIN10:usize=332;const CAT_WIN11:usize=333;const CAT_21H2:usize=334;const CAT_URL:usize=335;const CAT_HASH:usize=336;const CAT_STATE:usize=337;const CAT_SAVE:usize=338;const CAT_CLEAR:usize=339;const CAT_GET:usize=340;const CAT_FILE:usize=341;const CAT_IMPORT:usize=342;const CAT_ISO:usize=343;const CAT_EXPORT:usize=344;const CAT_PROGRESS:usize=345;const CAT_REMOTE:usize=348;const CAT_BUILD:usize=349;const CAT_RECOVER:usize=350;const CAT_SIZE:usize=351;const CAT_CONFIG:usize=352;const PERSONAL_STATE:usize=353;const CAT_SIZE_LABEL:usize=354;
     const WM_CTLCOLORLISTBOX:u32=0x134;const LB_ADDSTRING:u32=0x180;const LB_RESETCONTENT:u32=0x184;const LB_SETHORIZONTALEXTENT:u32=0x194;
     const WS_VSCROLL:u32=0x00200000;const WS_HSCROLL:u32=0x00100000;
 
@@ -182,9 +182,9 @@ mod win {
     unsafe fn copy_clip(h:H,s:&str)->io::Result<()>{let w=wide(s);let mem=GlobalAlloc(2,w.len()*2);if mem==0{return Err(io::Error::last_os_error())}let p=GlobalLock(mem);if p.is_null(){GlobalFree(mem);return Err(io::Error::last_os_error())}ptr::copy_nonoverlapping(w.as_ptr(),p.cast::<u16>(),w.len());GlobalUnlock(mem);if OpenClipboard(h)==0{GlobalFree(mem);return Err(io::Error::last_os_error())}let ok=EmptyClipboard()!=0&&SetClipboardData(13,mem)!=0;CloseClipboard();if !ok{GlobalFree(mem);return Err(io::Error::last_os_error())}Ok(())}
     struct Control {h:H,id:usize,group:u8,x:i32,y:i32,w:i32,height:i32}
     enum WorkerEvent{Progress(String),Pick(Vec<media::Choice>,SyncSender<Option<u32>>),Switches(Vec<String>),CancelEnabled(bool),ConfirmBasic(SyncSender<bool>),ConfirmRetry(PathBuf,SyncSender<bool>),PublicCatalog(Option<catalog::PublicEntry>,String),BuilderFolder(PathBuf),Done(Result<String,String>,usize),Monitor(Result<(bool,String),String>)}
-    struct Request{mode:String,ram:u64,cpu:u64,capacity:u64,budget:u64,net:bool,switch:String,reset:bool,fixed:bool,path:Option<PathBuf>,dest:Option<PathBuf>,cam:bool,mic:bool,files:bool,url:String,hash:String,expected:u64}
+    struct Request{mode:String,ram:u64,cpu:u64,capacity:u64,budget:u64,net:bool,switch:String,reset:bool,fixed:bool,path:Option<PathBuf>,dest:Option<PathBuf>,cam:bool,mic:bool,files:bool,url:String,hash:String,expected:u64,personal:bool}
     struct App {
-        hwnd:H, instance:H, controls:Vec<Control>, tab:usize, selected_hv:usize, catalog_mode:usize, public_entry:Option<(usize,catalog::PublicEntry)>, last_system:usize, built:u8, remember_window:bool, remember_system:bool,
+        hwnd:H, instance:H, controls:Vec<Control>, tab:usize, selected_hv:usize, catalog_mode:usize, public_mode:usize, public_entry:Option<(usize,catalog::PublicEntry)>, last_system:usize, built:u8, remember_window:bool, remember_system:bool,
         bg:H, side:H, edit:H, accent:H, font:H, title_font:H,
         glass:bool, quality:usize, icon:H, animated:bool, marker:f64, from:f64, to:f64, beginning:Instant,
         lang:usize,winter:bool,snow:bool,snow_phase:u32,hover_anim:bool,hover:crate::hover::Hover,
@@ -194,7 +194,7 @@ mod win {
     static mut APP:*mut App=ptr::null_mut();
     fn mode(id:usize)->&'static str{match id{102=>"win10",103=>"win11",104=>"win11-21h2",_=>"native"}}
     fn tr(ru:&'static str,uk:&'static str,en:&'static str)->&'static str{unsafe{if APP.is_null(){ru}else{match (*APP).lang{1=>uk,2=>en,_=>ru}}}}
-    fn name(id:usize)->&'static str{match id{102=>"Windows 10 LTSC 2019",103=>"Windows 11",104=>"Windows 11 21H2",105=>"Malware LAB",106=>tr("Настройки","Налаштування","Settings"),107=>tr("Инструменты","Інструменти","Tools"),108=>"WSM Image Catalog",_=>tr("Оригинальный Sandbox","Оригінальний Sandbox","Original Sandbox")}}
+    fn name(id:usize)->&'static str{match id{102=>"Windows 10 LTSC 2019",103=>"Windows 11",104=>"Windows 11 21H2",105=>"Malware LAB",106=>tr("Настройки","Налаштування","Settings"),107=>tr("Инструменты","Інструменти","Tools"),108=>"WSM Image Catalog",109=>tr("Мои образы","Мої образи","My images"),_=>tr("Оригинальный Sandbox","Оригінальний Sandbox","Original Sandbox")}}
     fn prefs_dir()->io::Result<PathBuf>{std::env::var_os("LOCALAPPDATA").map(|p|PathBuf::from(p).join("WindowsSandboxManagerCS")).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"LOCALAPPDATA"))}
     fn pref(key:&str)->Option<String>{prefs_dir().ok().and_then(|p|fs::read_to_string(p.join(key)).ok()).map(|s|s.trim().to_owned())}
     fn store_pref(key:&str,value:&str)->io::Result<()>{let p=prefs_dir()?;fs::create_dir_all(&p)?;fs::write(p.join(key),value)}
@@ -495,7 +495,7 @@ mod win {
     }
     unsafe fn hv_numbers(id:usize,min:u64,max:u64)->Result<u64,String>{let n=input(id).trim().parse::<u64>().map_err(|_|"Enter a valid number".to_owned())?;if n<min||n>max{return Err(format!("Value must be {min}..{max}"))}Ok(n)}
     unsafe fn hv_request(id:usize,h:H)->Result<Option<Request>,String>{
-        let t=if matches!((*APP).tab,105|107|108){(*APP).selected_hv}else{(*APP).tab};let mode=mode(t).to_owned();ensure_group(HYPER);
+        let t=if matches!((*APP).tab,105|107|108|109){(*APP).selected_hv}else{(*APP).tab};let mode=mode(t).to_owned();ensure_group(HYPER);
         let resource=matches!(id,GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|TOOL_PREP_VHDX|CAT_BUILD);
         let (ram,cpu,capacity,budget)=if resource{
             let m=memory().map_err(hyper::err)?;
@@ -536,11 +536,16 @@ mod win {
                 CLEAN_BASE=>tr("Очистить хранилище компонентов гостя через DISM и сжать его VHDX?","Очистити сховище компонентів гостя та стиснути VHDX?","Run offline guest component cleanup and compact its VHDX?"),_=>tr("Уплотнить собственный выключенный динамический VHDX?","Ущільнити власний вимкнений динамічний VHDX?","Compact the owned offline dynamic VHDX?")};
             let prompt=format!("{}\n\n{prompt}",name(t));if MessageBoxW(h,wide(&prompt).as_ptr(),wide("Windows Sandbox Manager").as_ptr(),0x124)!=6{return Ok(None);}
         }
-        let (url_id,hash_id)=if (*APP).tab==108{(CAT_URL,CAT_HASH)}else{(TOOL_URL,TOOL_HASH)};let url=input(url_id).trim().to_owned();let hash=input(hash_id).trim().to_owned();
+        let personal=(*APP).tab==109&&matches!(id,TOOL_VHDX|TOOL_PREP_VHDX);
+        let (url,hash,expected)=if (*APP).tab==108&&id==TOOL_PREP_VHDX{
+            let (_,e)=(*APP).public_entry.as_ref().filter(|(target,_)|*target==t).ok_or("No verified public catalog entry for this edition")?;
+            (e.entry.url.clone(),e.entry.hash.clone(),e.bytes)
+        }else if personal{
+            (input(CAT_URL).trim().to_owned(),input(CAT_HASH).trim().to_owned(),catalog::personal_bytes(&input(CAT_SIZE))?)
+        }else{(input(TOOL_URL).trim().to_owned(),input(TOOL_HASH).trim().to_owned(),0)};
         if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD|TOOL_PREP_VHDX){download::validate_custom(&url,&hash)?;if mega::is_url(&url)&&matches!(id,TOOL_WIM|TOOL_ESD){return Err("MEGA is supported for VHDX only".into())}let prompt=if id==TOOL_PREP_VHDX{tr("Загрузить проверенный VHDX и подготовить новую VM без ISO? Нужен доверенный лицензированный образ x64 для Hyper-V Gen 2 и SHA-256 издателя. VM не будет автоматически запущена; проверьте Windows в госте без сети.","Завантажити перевірений VHDX та підготувати нову VM без ISO? Потрібен довірений ліцензований x64 образ Hyper-V Gen 2 і SHA-256 видавця. VM не буде автоматично запущено.","Download a trusted licensed Gen 2 x64 VHDX, verify publisher SHA-256 and prepare a new VM without ISO? The VM will remain off; verify Windows in the guest without networking.")}else{tr("Скачать образ по HTTPS/MEGA и проверить SHA-256 издателя? Используйте только доверенные лицензированные образы.","Завантажити образ через HTTPS/MEGA та перевірити SHA-256 видавця? Використовуйте лише довірені ліцензовані образи.","Download this image from a trusted licensed HTTPS/MEGA publisher and verify SHA-256?")};if MessageBoxW(h,wide(&format!("{}\n\n{}\n\n{prompt}",name(t),if mega::is_url(&url){"MEGA (public file link)"}else{&url})).as_ptr(),wide("Download").as_ptr(),0x124)!=6{return Ok(None);}}
         if matches!(id,GO_BACKEND)&& (checked(HV_CAM)||checked(HV_MIC)||checked(HV_CLIP))&&MessageBoxW(h,wide("Device redirection reduces isolation. Enable it only for a trusted normal VM, never malware testing. Continue?").as_ptr(),wide("Hyper-V").as_ptr(),0x124)!=6{return Ok(None);}
-        let expected=(*APP).public_entry.as_ref().filter(|(target,e)|*target==t&&e.entry.url==url&&e.entry.hash.eq_ignore_ascii_case(&hash)).map(|(_,e)|e.bytes).unwrap_or(0);
-        Ok(Some(Request{mode,ram,cpu,capacity,budget,net:checked(HV_NET),switch:input(HV_SWITCH),reset:checked(HV_RESET),fixed:checked(HV_FIXED),path,dest,cam:checked(HV_CAM),mic:checked(HV_MIC),files:checked(HV_CLIP),url,hash,expected}))
+        Ok(Some(Request{mode,ram,cpu,capacity,budget,net:checked(HV_NET),switch:input(HV_SWITCH),reset:checked(HV_RESET),fixed:checked(HV_FIXED),path,dest,cam:checked(HV_CAM),mic:checked(HV_MIC),files:checked(HV_CLIP),url,hash,expected,personal}))
     }
     // A worker owns a fixed profile. The sidebar remains navigable, except
     // switching to a different VM profile, until the operation completes.
@@ -566,7 +571,7 @@ mod win {
         }}
     }
     unsafe fn set_busy(busy:bool){
-        for id in [102,103,104,GO_BACKEND,GO_LAB,HV_IMPORT,HV_MEDIA,HV_GET,HV_READY,HV_STOP,HV_EMERGENCY,LAB_EMERGENCY,HV_COMPACT,HV_RESTORE,HV_REFRESH,HV_SWITCHES,DBI_SCAN,DBI_BUILD,TOOL_VHDX,TOOL_WIM,TOOL_ESD,CLEAN_BASE,HV_CHECK,TOOL_PREP_VHDX,HV_DOWNLOAD,TOOL_AUTO,CAT_WIN10,CAT_WIN11,CAT_21H2,CAT_SAVE,CAT_CLEAR,CAT_GET,CAT_FILE,CAT_IMPORT,CAT_ISO,CAT_EXPORT,CAT_REMOTE,CAT_BUILD,CAT_RECOVER]{let h=get(id);if h!=0{EnableWindow(h,(!busy) as i32);}}
+        for id in [102,103,104,GO_BACKEND,GO_LAB,HV_IMPORT,HV_MEDIA,HV_GET,HV_READY,HV_STOP,HV_EMERGENCY,LAB_EMERGENCY,HV_COMPACT,HV_RESTORE,HV_REFRESH,HV_SWITCHES,DBI_SCAN,DBI_BUILD,TOOL_VHDX,TOOL_WIM,TOOL_ESD,CLEAN_BASE,HV_CHECK,TOOL_PREP_VHDX,HV_DOWNLOAD,TOOL_AUTO,CAT_WIN10,CAT_WIN11,CAT_21H2,CAT_SAVE,CAT_CLEAR,CAT_GET,CAT_FILE,CAT_IMPORT,CAT_ISO,CAT_EXPORT,CAT_REMOTE,CAT_BUILD,CAT_RECOVER,CAT_CONFIG,CAT_URL,CAT_HASH,CAT_SIZE]{let h=get(id);if h!=0{EnableWindow(h,(!busy) as i32);}}
         render_operation();
     }
     unsafe fn start_worker(h:H,id:usize)->Result<(),String>{
@@ -586,7 +591,7 @@ mod win {
             return Ok(())
         }
         if id==CAT_REMOTE{
-            if let Some((_,e))=(*APP).public_entry.take(){if input(CAT_URL)==e.entry.url&&input(CAT_HASH).eq_ignore_ascii_case(&e.entry.hash){text(CAT_URL,"");text(CAT_HASH,"");}}
+            (*APP).public_entry=None;(*APP).public_mode=(*APP).selected_hv;
             text(CAT_STATE,tr("Проверяю публичный каталог…","Перевіряю публічний каталог…","Checking public catalog…"));
         }
         let req=match hv_request(id,h)?{Some(x)=>x,None=>return Ok(())};let (tx,rx)=mpsc::channel();
@@ -608,6 +613,14 @@ mod win {
                 let hv=if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){None}else{Some(Hv::new()?)};
                 if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){
                     let base=hyper::root()?.parent().ok_or("Data path")?.join("Downloads");fs::create_dir_all(&base).map_err(hyper::err)?;hyper::safe_dir(&base)?;
+                    if req.personal&&id==TOOL_VHDX{
+                        if let Some(path)=download::reuse_vhdx(&base,&req.hash,req.expected,0,0,&progress,&cancel)?{
+                            return Ok(format!("Verified personal VHDX already available (no duplicate download).\n{}",path.display()))
+                        }
+                        let folder=base.join(hyper::unique());fs::create_dir(&folder).map_err(hyper::err)?;
+                        let path=download::personal_vhdx(&req.url,&req.hash,req.expected,&req.mode,&folder,&progress,&cancel)?;
+                        return Ok(format!("Personal VHDX downloaded and SHA-256 verified. No VM was created.\n{}",path.display()))
+                    }
                     let folder=base.join(hyper::unique());fs::create_dir(&folder).map_err(hyper::err)?;
                     let ext=if id==TOOL_VHDX{"vhdx"}else if id==TOOL_WIM{"wim"}else{"esd"};
                     let path=download::custom(&req.url,&req.hash,ext,&req.mode,&folder,&progress,&cancel)?;
@@ -665,6 +678,13 @@ mod win {
                         hyper::budget(hyper::size(&source)?.checked_add(req.ram*1048576+2*GB).ok_or("Size overflow")?,req.budget)?;
                         hyper::free(&stage,req.ram*1048576+2*GB)?;
                         let folder=hyper::folder(&req.mode)?;
+                        if req.personal{
+                            progress("Creating a differencing disk over the verified personal VHDX; original retained…".into());
+                            let mut p=media::import(&hv,&req.mode,folder,source.clone(),req.budget,req.ram,req.cpu)?;
+                            p.maintenance=true;p.save()?;hv.isolate_unready(&p)?;p.maintenance=false;p.save()?;
+                            if cancel.load(Ordering::Relaxed){return Err(format!("Cancelled; VM remains off, files preserved at {}",p.folder.display()))}
+                            return Ok(p)
+                        }
                         // No duplicate multi-GiB base: move only the newly downloaded file.
                         hyper::move_new(&source,&folder.join("system.vhdx"))?;
                         fs::copy(stage.join("source.txt"),folder.join("source.txt")).map_err(hyper::err)?;
@@ -761,7 +781,7 @@ mod win {
                 if !(*APP).cancel.as_ref().map(|c|c.load(Ordering::Relaxed)).unwrap_or(false){
                     let target=(*APP).operation_target;
                     if let Some(e)=entry{
-                        text(CAT_URL,&e.entry.url);text(CAT_HASH,&e.entry.hash);
+                        
                         let s=format!("{} • {} • {:.2} GiB • SHA-256 • {}",source,if mega::is_url(&e.entry.url){"MEGA"}else{"HTTPS"},e.bytes as f64/GB as f64,tr("Образ доступен","Образ доступний","Image available"));
                         text(CAT_STATE,&s);operation_status(s);(*APP).public_entry=Some((target,e));
                     }else{
@@ -812,9 +832,9 @@ mod win {
         }
     }
     unsafe fn initialise(){
-        if !(*APP).guest{for i in 0..8{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*51,230,43);}}
+        if !(*APP).guest{for i in 0..9{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*45,230,39);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.14 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.15 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -886,22 +906,27 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         add("BUTTON","",DBI_SCAN,TOOLS,WS_TABSTOP|OWNER,286,385,330,39);add("BUTTON","",DBI_BUILD,TOOLS,WS_TABSTOP|OWNER,626,385,342,39);
         add("BUTTON","",CLEAN_BASE,TOOLS,WS_TABSTOP|OWNER,286,434,330,39);add("BUTTON","",HV_CHECK,TOOLS,WS_TABSTOP|OWNER,626,434,342,39);add("BUTTON","",PROFILE_FOLDER,TOOLS,WS_TABSTOP|OWNER,286,483,330,39);
         add("BUTTON","",TOOL_PREP_VHDX,TOOLS,WS_TABSTOP|OWNER,626,483,342,39);add("BUTTON","",TOOL_AUTO,TOOLS,WS_TABSTOP|OWNER,286,532,682,37);add("BUTTON","",TOOL_ISO_SOURCE,TOOLS,WS_TABSTOP|OWNER,286,575,330,32);add("BUTTON","",TOOL_VM_SOURCE,TOOLS,WS_TABSTOP|OWNER,626,575,342,32);add("STATIC","",TOOL_STATUS,TOOLS,0,286,610,682,36);
-},CATALOG=>{
-        for (id,x,w) in [(CAT_WIN10,286,218),(CAT_WIN11,514,218),(CAT_21H2,742,226)]{add("BUTTON","",id,CATALOG,WS_TABSTOP|OWNER,x,209,w,38);}
-        add("STATIC","",CAT_STATE,CATALOG,0,286,254,682,48);
-        add("STATIC","HTTPS / MEGA URL",346,CATALOG,0,286,309,682,21);
-        add("EDIT","",CAT_URL,CATALOG,WS_TABSTOP|WS_BORDER,286,333,682,31);
-        add("STATIC","SHA-256",347,CATALOG,0,286,371,682,21);
-        add("EDIT","",CAT_HASH,CATALOG,WS_TABSTOP|WS_BORDER,286,395,682,31);
-        add("BUTTON","",CAT_SAVE,CATALOG,WS_TABSTOP|OWNER,286,435,330,37);
-        add("BUTTON","",CAT_CLEAR,CATALOG,WS_TABSTOP|OWNER,626,435,342,37);
-        add("BUTTON","",CAT_REMOTE,CATALOG,WS_TABSTOP|OWNER,286,481,330,40);
-        add("BUTTON","",CAT_GET,CATALOG,WS_TABSTOP|OWNER,626,481,342,40);
-        add("BUTTON","",CAT_FILE,CATALOG,WS_TABSTOP|OWNER,286,530,218,36);
-        add("BUTTON","",CAT_IMPORT,CATALOG,WS_TABSTOP|OWNER,514,530,218,36);
-        add("BUTTON","",CAT_ISO,CATALOG,WS_TABSTOP|OWNER,742,530,226,36);
-        for (id,x,w) in [(CAT_EXPORT,286,218),(CAT_BUILD,514,218),(CAT_RECOVER,742,226)]{add("BUTTON","",id,CATALOG,WS_TABSTOP|OWNER,x,575,w,35);}
-        add("STATIC","",CAT_PROGRESS,CATALOG,0,286,613,682,33);
+},CATALOG|PERSONAL=>{
+        (*APP).built|=CATALOG|PERSONAL;
+        for (id,x,w) in [(CAT_WIN10,286,218),(CAT_WIN11,514,218),(CAT_21H2,742,226)]{add("BUTTON","",id,CATALOG|PERSONAL,WS_TABSTOP|OWNER,x,209,w,38);}
+        add("STATIC","",CAT_STATE,CATALOG,0,286,260,682,53);
+        add("BUTTON","",CAT_REMOTE,CATALOG,WS_TABSTOP|OWNER,286,323,682,45);
+        add("BUTTON","",CAT_ISO,CATALOG,WS_TABSTOP|OWNER,286,381,330,42);
+        add("BUTTON","",CAT_BUILD,CATALOG,WS_TABSTOP|OWNER,626,381,342,42);
+        add("BUTTON","",CAT_RECOVER,CATALOG,WS_TABSTOP|OWNER,286,436,330,42);
+        add("BUTTON","",CAT_EXPORT,CATALOG,WS_TABSTOP|OWNER,626,436,342,42);
+        add("STATIC","",PERSONAL_STATE,PERSONAL,0,286,252,682,36);
+        add("STATIC","HTTPS / MEGA URL",346,PERSONAL,0,286,294,682,21);
+        add("EDIT","",CAT_URL,PERSONAL,WS_TABSTOP|WS_BORDER,286,317,682,30);
+        add("STATIC","SHA-256",347,PERSONAL,0,286,353,682,21);
+        add("EDIT","",CAT_HASH,PERSONAL,WS_TABSTOP|WS_BORDER,286,375,682,30);
+        add("STATIC","",CAT_SIZE_LABEL,PERSONAL,0,286,411,340,24);
+        add("EDIT","",CAT_SIZE,PERSONAL,WS_TABSTOP|WS_BORDER|0x2000,630,407,338,30);
+        for (id,x,w) in [(CAT_SAVE,286,218),(CAT_CLEAR,514,218),(CAT_CONFIG,742,226)]{add("BUTTON","",id,PERSONAL,WS_TABSTOP|OWNER,x,446,w,34);}
+        add("BUTTON","",CAT_FILE,PERSONAL,WS_TABSTOP|OWNER,286,490,330,38);
+        add("BUTTON","",CAT_GET,PERSONAL,WS_TABSTOP|OWNER,626,490,342,38);
+        add("BUTTON","",CAT_IMPORT,CATALOG|PERSONAL,WS_TABSTOP|OWNER,286,540,682,38);
+        add("STATIC","",CAT_PROGRESS,CATALOG|PERSONAL,0,286,596,682,48);
 },_=>{}
         }
         if matches!(group,LAB|GUEST)&&get(LAB_LIST)==0{
@@ -913,7 +938,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         set_busy((*APP).worker.is_some());
     }
     unsafe fn refresh_labels(){
-        for i in 0..8{text(TAB_FIRST+i,name(TAB_FIRST+i));}
+        for i in 0..9{text(TAB_FIRST+i,name(TAB_FIRST+i));}
         for (id,label) in [
             (MEM_REFRESH,tr("Обновить","Оновити","Refresh")),(252,tr("Оперативная память, МБ","Оперативна пам’ять, МБ","Memory, MB")),
             (NET,tr("Интернет","Інтернет","Internet")),(CAM,tr("Камера","Камера","Camera")),(MIC,tr("Микрофон","Мікрофон","Microphone")),(CLIP,tr("Буфер обмена","Буфер обміну","Clipboard")),
@@ -929,6 +954,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             (HV_CAM,tr("Камера","Камера","Camera")),(HV_MIC,tr("Микрофон","Мікрофон","Microphone")),(HV_CLIP,tr("Файлы / буфер","Файли / буфер","Files / clipboard")),(HV_SWITCHES,tr("Коммутаторы","Комутатори","Switches")),
             (REM_WINDOW,tr("Запоминать окно","Запам’ятати вікно","Remember window")),(REM_SYSTEM,tr("Запоминать систему","Запам’ятати систему","Remember OS")),(OPEN_DATA,tr("Папка данных","Папка даних","Data folder")),(COPY_DIAG,tr("Копировать диагностику","Копіювати діагностику","Copy diagnostics")),
             (CAT_WIN10,"Windows 10 LTSC 2019"),(CAT_WIN11,"Windows 11"),(CAT_21H2,"Windows 11 21H2"),
+            (CAT_SIZE_LABEL,tr("Размер в байтах (необязательно)","Розмір у байтах (необов’язково)","Exact bytes (optional)")),(CAT_CONFIG,tr("Импорт источника","Імпорт джерела","Import source")),
             (CAT_SAVE,tr("Сохранить ссылку","Зберегти посилання","Save source")),(CAT_CLEAR,tr("Убрать ссылку","Видалити посилання","Clear source")),
             (CAT_REMOTE,tr("Получить VHDX с сайта","Отримати VHDX із сайту","Get VHDX from website")),
             (CAT_GET,tr("Скачать и подготовить VM","Завантажити й підготувати VM","Download & prepare VM")),
@@ -960,15 +986,16 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
     unsafe fn catalog_refresh(){
         let target=(*APP).selected_hv;
         if (*APP).catalog_mode==target{return}
-        (*APP).catalog_mode=target;(*APP).public_entry=None;
+        (*APP).catalog_mode=target;
         match catalog::load(mode(target)){
-            Ok(Some(e))=>{text(CAT_URL,&e.url);text(CAT_HASH,&e.hash);text(CAT_STATE,tr("Свой источник сохранён • SHA-256 проверится при скачивании.","Власне джерело збережено • SHA-256 перевіриться при завантаженні.","Custom source saved • SHA-256 verified on download."));},
-            Ok(None)=>{text(CAT_URL,"");text(CAT_HASH,"");text(CAT_STATE,tr("Получите VHDX с сайта или введите HTTPS/MEGA и SHA-256.","Отримайте VHDX із сайту або введіть HTTPS/MEGA та SHA-256.","Get VHDX from website or enter trusted HTTPS/MEGA + SHA-256."));},
-            Err(e)=>{text(CAT_URL,"");text(CAT_HASH,"");text(CAT_STATE,&format!("Catalog: {e}"));}
+            Ok(Some(e))=>{text(CAT_URL,&e.url);text(CAT_HASH,&e.hash);text(CAT_SIZE,&if e.bytes==0{String::new()}else{e.bytes.to_string()});text(PERSONAL_STATE,tr("Личный источник сохранён на этом ПК.","Особисте джерело збережено на цьому ПК.","Personal source saved on this PC."));},
+            Ok(None)=>{text(CAT_URL,"");text(CAT_HASH,"");text(CAT_SIZE,"");text(PERSONAL_STATE,tr("Введите ссылку и SHA-256 или импортируйте файл с сайта.","Введіть посилання та SHA-256 або імпортуйте файл із сайту.","Enter link and SHA-256 or import a source file from the site."));},
+            Err(e)=>{text(CAT_URL,"");text(CAT_HASH,"");text(CAT_SIZE,"");text(PERSONAL_STATE,&format!("Catalog: {e}"));}
         }
     }
+
     unsafe fn update_view(){
-        let tab=(*APP).tab;let group=if (*APP).guest{GUEST}else if tab==101{NATIVE}else if tab==105{LAB}else if tab==106{SETTINGS}else if tab==107{TOOLS}else if tab==108{CATALOG}else{HYPER};ensure_group(group);
+        let tab=(*APP).tab;let group=if (*APP).guest{GUEST}else if tab==101{NATIVE}else if tab==105{LAB}else if tab==106{SETTINGS}else if tab==107{TOOLS}else if tab==108{CATALOG}else if tab==109{PERSONAL}else{HYPER};ensure_group(group);
         if group==LAB{SetTimer((*APP).hwnd,7,10000,0);SetTimer((*APP).hwnd,8,250,0);lab_status_poll();}else{KillTimer((*APP).hwnd,7);KillTimer((*APP).hwnd,8);}
         refresh_labels();render_operation();text(TITLE,if group==GUEST{"Malware LAB • Guest observer"}else{name(tab)});
         text(INFO,match group{
@@ -976,11 +1003,16 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             SETTINGS=>tr("Язык, стекло и анимации сохраняются. Настоящего размытия нет.","Мова, скло та анімації зберігаються. Справжнього розмиття немає.","Language, glass and animation preferences are saved. No desktop blur."),
             LAB=>tr("C# Observer внутри гостя • Rust и штатный аудит как альтернативы; импорт XML/TSV.","C# Observer у гості • Rust та штатний аудит як альтернативи; імпорт XML/TSV.","C# observer inside guest • Rust observer and Windows audit alternatives; XML/TSV import."),
             GUEST=>tr("Выберите папку в госте. Журнал не определяет вирусы. Автоотключение гостя — опционально, возможны пропуски.","Виберіть папку в гості. Журнал не визначає віруси та не вимикає VM. Можливі пропуски.","Choose a guest folder. Notifications do not detect malware. Optional guest-only shutdown is best effort."),
-            CATALOG=>tr("Публичный каталог WSM + личные источники. По запросу, без монтирования дисков хоста.","Публічний каталог WSM + власні джерела. За запитом, без монтування дисків хоста.","WSM public catalog + custom sources. On demand, no host disk mounting."),
+            CATALOG=>tr("Публичный каталог и автосборка из ISO. Для своей ссылки MEGA перейдите в «Мои образы».","Публічний каталог та автозбірка з ISO. Для власного MEGA-посилання відкрийте «Мої образи».","Public catalog and ISO builder. For your MEGA link open My images."),
+            PERSONAL=>tr("Локальные источники. SHA-256 проверяется при загрузке. VM создаётся на разностном диске без монтирования на хосте.","Локальні джерела. SHA-256 перевіряється при завантаженні. VM створюється на різницевому диску без монтування на хості.","Local sources. SHA-256 checked on download. VM uses a differencing disk; no host mount."),
             TOOLS=>tr("Автоустановка Windows — без URL и хеша. Поля ниже нужны только для собственных VHDX/WIM/ESD.","Автовстановлення Windows — без URL і хешу. Поля нижче лише для власних VHDX/WIM/ESD.","Automatic Windows setup needs no URL or hash. Fields below are for custom VHDX/WIM/ESD only."),
             _=>tr("Hyper-V: установка внутри VM, VHDX не монтируется на хосте. Basic Session. Бюджет — порог, не квота.","Hyper-V: встановлення у VM, VHDX не монтується на хості. Basic Session. Бюджет — поріг, не квота.","Hyper-V: guest-only installation, no host VHDX mount. Basic Session. Budget is monitored, not a hard quota."),
         });
-        if group==CATALOG{catalog_refresh();}
+        if group==PERSONAL{catalog_refresh();}
+        if group==CATALOG&&(*APP).public_mode!=(*APP).selected_hv{
+            (*APP).public_mode=(*APP).selected_hv;(*APP).public_entry=None;
+            text(CAT_STATE,tr("Автосборка доступна. Публичные VHDX проверяются отдельно.","Автозбірка доступна. Публічні VHDX перевіряються окремо.","Automatic builder available. Check public VHDX separately."));
+        }
         if matches!(group,TOOLS|LAB){text(TITLE,&format!("{} • {}",name(tab),name((*APP).selected_hv)));}
         if group==HYPER&&(*APP).worker.is_none(){
             let target=(*APP).selected_hv;
@@ -1005,7 +1037,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let sx=(r.right.max(1) as f64/1000.0).max(0.65);
         let sy=(r.bottom.max(1) as f64/650.0).max(0.65);
         let y=(pos*sy) as i32;
-        Rect{left:(5.0*sx) as i32,top:y,right:(11.0*sx) as i32,bottom:y+(49.0*sy) as i32}
+        Rect{left:(5.0*sx) as i32,top:y,right:(11.0*sx) as i32,bottom:y+(43.0*sy) as i32}
     }
     // The moving accent is entirely outside the child controls. Repaint only
     // the previous and next small rectangles, never the content panel.
@@ -1029,7 +1061,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         // Synthetic animation frame on a real Win32 window. Ensure the
         // update region cannot cover child controls or the content panel.
         select(h,102);
-        (*APP).animated=true;(*APP).from=108.0;(*APP).to=159.0;(*APP).marker=108.0;
+        (*APP).animated=true;(*APP).from=108.0;(*APP).to=153.0;(*APP).marker=108.0;
         KillTimer(h,1);
         let child=get(GO_BACKEND);let visible=child!=0&&IsWindowVisible(child)!=0;
         ValidateRect(h,ptr::null());if child!=0{ValidateRect(child,ptr::null());}
@@ -1040,14 +1072,14 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let bounded=GetUpdateRect(h,&mut dirty,0)!=0&&dirty.left>=before.left&&dirty.right<=after.right&&dirty.top>=before.top&&dirty.bottom<=after.bottom;
         let child_clean=child!=0&&GetUpdateRect(child,ptr::null_mut(),0)==0;
         let clips=GetWindowLongPtrW(h,-16)&WS_CLIPCHILDREN as isize!=0;
-        tick_marker(h,0.28);let final_pos=(*APP).marker==159.0;
+        tick_marker(h,0.28);let final_pos=(*APP).marker==153.0;
         UpdateWindow(h);
         visible&&bounded&&child_clean&&clips&&final_pos
     }
     unsafe fn select(h:H,id:usize){
         if id==(*APP).tab{return;}if (*APP).worker.is_some()&&(102..=104).contains(&id){return;}clear_hover();
         (*APP).tab=id;if (101..=104).contains(&id){(*APP).last_system=id;}if (102..=104).contains(&id){let prev=(*APP).selected_hv;(*APP).selected_hv=id;if prev!=id{(*APP).lab_hv=0;text(HV_CAP,if id==102{"40"}else{"64"});text(HV_STATE,"");}}
-        (*APP).from=(*APP).marker;(*APP).to=108.0+((id-TAB_FIRST) as f64)*51.0;(*APP).beginning=Instant::now();
+        (*APP).from=(*APP).marker;(*APP).to=108.0+((id-TAB_FIRST) as f64)*45.0;(*APP).beginning=Instant::now();
         if (*APP).animated&&SetTimer(h,1,16,0)!=0{}else{move_marker(h,(*APP).to);KillTimer(h,1);}
         update_view();
     }
@@ -1132,9 +1164,9 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         }
     }
     unsafe fn draw_button(d:&DrawItem){
-        let id=d.id as usize;let app=&*APP;let sidebar=(101..=108).contains(&id);
+        let id=d.id as usize;let app=&*APP;let sidebar=(101..=109).contains(&id);
         let on=(sidebar&&id==app.tab)||((CAT_WIN10..=CAT_21H2).contains(&id)&&id-CAT_WIN10+102==app.selected_hv)||((LIGHT..=BEAUTIFUL).contains(&id)&&id-LIGHT==app.quality&&app.glass)||((LANG_RU..=LANG_EN).contains(&id)&&id-LANG_RU==app.lang);
-        let primary=id==GO_NATIVE||id==GO_BACKEND||id==GO_LAB||id==LAB_NATIVE||id==G_START||id==TOOL_PREP_VHDX||id==TOOL_AUTO||id==HV_GET||id==CAT_REMOTE||id==CAT_BUILD||id==CAT_RECOVER||on;
+        let primary=id==GO_NATIVE||id==GO_BACKEND||id==GO_LAB||id==LAB_NATIVE||id==G_START||id==TOOL_PREP_VHDX||id==TOOL_AUTO||id==HV_GET||id==CAT_REMOTE||id==CAT_BUILD||id==CAT_RECOVER||id==CAT_GET||on;
         let pressed=d.state&1!=0;let disabled=d.state&4!=0&&id!=PREVIEW;
         let mut r=d.rect;FillRect(d.dc,&r,if sidebar{app.side}else{app.bg});r.left+=1;r.top+=1;r.right-=1;r.bottom-=1;
         let danger=matches!(id,HV_EMERGENCY|LAB_EMERGENCY|CANCEL_WORK);let mut fill=if disabled{rgb(24,36,48)}else if danger{rgb(115,39,52)}else if primary{rgb(24,94,105)}else{rgb(28,49,65)};
@@ -1181,13 +1213,21 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                 let id=w&0xffff;let notification=(w>>16)&0xffff;if notification==0x300&&id==LAB_FILTER{filter_log();return 0;}if notification!=0{return 0;}
                 let guest=(*APP).guest;
                 if guest&&!matches!(id,G_START|G_STOP|G_SAVE|G_AUTO|G_APP|FULL){return 0;}
-                if (101..=108).contains(&id){select(h,id);}
+                if (101..=109).contains(&id){select(h,id);}
                 else if id==HV_DOWNLOAD{if (*APP).worker.is_none(){select(h,108);}}
                 else if (CAT_WIN10..=CAT_21H2).contains(&id){if (*APP).worker.is_none(){let t=id-CAT_WIN10+102;(*APP).selected_hv=t;(*APP).lab_hv=0;text(HV_CAP,if t==102{"40"}else{"64"});text(HV_STATE,"");update_view();}}
-                else if id==CAT_SAVE{if (*APP).worker.is_none(){let url=input(CAT_URL);let hash=input(CAT_HASH);if MessageBoxW(h,wide(tr("Сохранить доверенную HTTPS или публичную MEGA-ссылку на образ, который вы вправе использовать? Ссылка хранится только локально; не вставляйте пароли или ключи аккаунта.","Зберегти довірене HTTPS або публічне MEGA-посилання? Посилання зберігається локально; не вставляйте паролі чи ключі облікового запису.","Save this authorized HTTPS or public MEGA image source locally? Do not include passwords or account keys.")).as_ptr(),wide("WSM Image Catalog").as_ptr(),0x124)==6{match catalog::save(mode((*APP).selected_hv),url.trim(),hash.trim()){Ok(_)=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}}}
+                else if id==CAT_SAVE{if (*APP).worker.is_none(){let url=input(CAT_URL);let hash=input(CAT_HASH);if MessageBoxW(h,wide(tr("Сохранить доверенную HTTPS или публичную MEGA-ссылку на образ, который вы вправе использовать? Ссылка хранится только локально; не вставляйте пароли или ключи аккаунта.","Зберегти довірене HTTPS або публічне MEGA-посилання? Посилання зберігається локально; не вставляйте паролі чи ключі облікового запису.","Save this authorized HTTPS or public MEGA image source locally? Do not include passwords or account keys.")).as_ptr(),wide("WSM Image Catalog").as_ptr(),0x124)==6{match catalog::personal_bytes(&input(CAT_SIZE)).and_then(|bytes|catalog::save(mode((*APP).selected_hv),url.trim(),hash.trim(),bytes)){Ok(_)=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}}}
+                else if id==CAT_CONFIG{if (*APP).worker.is_none(){if let Some(path)=choose_file_filter(h,false,"WSM source (*.txt)\0*.txt\0\0"){
+                    let m=mode((*APP).selected_hv);
+                    match catalog::read_personal(m,&path){
+                        Ok(e)=>{let q=tr("Импортировать этот источник для выбранной Windows? Ссылка останется только на вашем ПК. Заменяет ранее сохранённую ссылку.","Імпортувати це джерело для вибраної Windows? Посилання залишиться тільки на вашому ПК. Замінює попереднє.","Import this source for the selected Windows? Link stays on this PC. Replaces the saved source.");
+                            if MessageBoxW(h,wide(q).as_ptr(),wide("WSM My images").as_ptr(),0x124)==6{match catalog::save(m,&e.url,&e.hash,e.bytes){Ok(_)=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}},
+                        Err(e)=>message(h,&e)
+                    }
+                }}}
                 else if id==CAT_CLEAR{if (*APP).worker.is_none()&&MessageBoxW(h,wide(tr("Убрать сохранённую ссылку? VHDX и VM останутся.","Видалити збережене посилання? VHDX та VM залишаться.","Clear the saved link? VHDX and VM files stay unchanged.")).as_ptr(),wide("WSM Image Catalog").as_ptr(),0x124)==6{match catalog::clear(mode((*APP).selected_hv)){Ok(())=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}}
                 else if id==CAT_REMOTE{if let Err(e)=start_worker(h,CAT_REMOTE){message(h,&e);}}
-                else if matches!(id,CAT_GET|CAT_FILE|CAT_IMPORT|CAT_EXPORT){let op=match id{CAT_GET if input(CAT_URL).trim().is_empty()&&input(CAT_HASH).trim().is_empty()=>CAT_REMOTE,CAT_GET=>TOOL_PREP_VHDX,CAT_FILE=>TOOL_VHDX,CAT_IMPORT=>HV_IMPORT,_=>CAT_EXPORT};if let Err(e)=start_worker(h,op){message(h,&e);}}
+                else if matches!(id,CAT_GET|CAT_FILE|CAT_IMPORT|CAT_EXPORT){let op=match id{CAT_GET=>TOOL_PREP_VHDX,CAT_FILE=>TOOL_VHDX,CAT_IMPORT=>HV_IMPORT,_=>CAT_EXPORT};if let Err(e)=start_worker(h,op){message(h,&e);}}
                 else if matches!(id,CAT_BUILD|CAT_RECOVER){if let Err(e)=start_worker(h,id){message(h,&e);}}
                 else if id==CAT_ISO{if (*APP).worker.is_none(){let t=(*APP).selected_hv;select(h,t);if let Err(e)=start_worker(h,HV_GET){message(h,&e);}}}
                 else if id==TOOL_AUTO{if (*APP).worker.is_none(){let target=(*APP).selected_hv;select(h,target);if let Err(e)=start_worker(h,HV_GET){message(h,&e);}}}
@@ -1214,7 +1254,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::profile_folder(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|dir|{hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.14\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.15\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         TOOL_ISO_SOURCE=>download::official_iso_link(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|url|launch(h,Path::new(url),"")),
@@ -1256,8 +1296,8 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let mut window=(1020,690,1);if remember_window&&!guest{if let Some(p)=pref("rust-window.txt"){let v:Vec<_>=p.split(':').filter_map(|x|x.parse::<i32>().ok()).collect();if v.len()==3{window=(v[0].clamp(900,GetSystemMetrics(0).max(900)),v[1].clamp(650,GetSystemMetrics(1).max(650)),if v[2]==1{3}else{1});}}}
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
-        let position=108.0+((tab-101) as f64)*51.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.14 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let position=108.0+((tab-101) as f64)*45.0;
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.15 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -1266,11 +1306,11 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let lang=pref("language.txt").and_then(|s|s.parse().ok()).filter(|v:&usize|*v<=2).unwrap_or(0);
         let winter=pref("theme.txt").map(|s|s!="dark").unwrap_or(true);let snow=flag("snow-animation.txt",true);let hover_anim=flag("hover-animation.txt",true);
         let (bg,side,edit,accent)=palette(winter);
-        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab,selected_hv:hv,catalog_mode:0,public_entry:None,last_system:tab,built:0,remember_window,remember_system,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:position,from:position,to:position,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover:crate::hover::Hover::default(),wallpaper:None,guest,lab_status_rx:None,lab_attach_rx:None,lab_native:None,lab_hv:0,entries:Vec::new(),log_limited:false,worker:None,monitor:None,cancel:None,cancel_enabled:false,operation_target:102,last_status:String::new(),last_error:String::new(),budget_watch:false,auto_guest:false,guest_tripped:false,file_limit:100,acl_limit:20,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
+        APP=Box::into_raw(Box::new(App{hwnd:h,instance,controls:Vec::new(),tab,selected_hv:hv,catalog_mode:0,public_mode:0,public_entry:None,last_system:tab,built:0,remember_window,remember_system,bg:CreateSolidBrush(bg),side:CreateSolidBrush(side),edit:CreateSolidBrush(edit),accent:CreateSolidBrush(accent),font,title_font,glass,quality,icon,animated,marker:position,from:position,to:position,beginning:Instant::now(),lang,winter,snow,snow_phase:0,hover_anim,hover:crate::hover::Hover::default(),wallpaper:None,guest,lab_status_rx:None,lab_attach_rx:None,lab_native:None,lab_hv:0,entries:Vec::new(),log_limited:false,worker:None,monitor:None,cancel:None,cancel_enabled:false,operation_target:102,last_status:String::new(),last_error:String::new(),budget_watch:false,auto_guest:false,guest_tripped:false,file_limit:100,acl_limit:20,changes:HashMap::new(),acls:HashMap::new(),observer:None,full:false,placement:None,style:0}));
         initialise();chrome(h);ShowWindow(h,window.2);UpdateWindow(h);
         if smoke{let n=(&(*APP).controls).len();let elapsed=start.elapsed().as_millis();let cold=(*APP).built==NATIVE&&n<=32;
-            for id in 101..=108{select(h,id);}let warm=(&(*APP).controls).len();
-            for id in 101..=108{select(h,id);}let reuse=(&(*APP).controls).len()==warm&&get(HV_DOWNLOAD)!=0&&get(TOOL_PREP_VHDX)!=0&&get(TOOL_AUTO)!=0&&get(TOOL_ISO_SOURCE)!=0&&get(TOOL_VM_SOURCE)!=0&&get(CAT_GET)!=0&&get(CAT_REMOTE)!=0&&get(CAT_EXPORT)!=0&&get(CAT_BUILD)!=0&&get(CAT_RECOVER)!=0&&get(CAT_URL)!=0;
+            for id in 101..=109{select(h,id);}let warm=(&(*APP).controls).len();
+            for id in 101..=109{select(h,id);}let reuse=(&(*APP).controls).len()==warm&&get(HV_DOWNLOAD)!=0&&get(TOOL_PREP_VHDX)!=0&&get(TOOL_AUTO)!=0&&get(TOOL_ISO_SOURCE)!=0&&get(TOOL_VM_SOURCE)!=0&&get(CAT_GET)!=0&&get(CAT_REMOTE)!=0&&get(CAT_EXPORT)!=0&&get(CAT_BUILD)!=0&&get(CAT_RECOVER)!=0&&get(CAT_URL)!=0&&get(CAT_CONFIG)!=0&&get(CAT_SIZE)!=0;
             // Simulate a worker without starting any VM or touching storage.
             let (_tx,rx)=mpsc::channel();(*APP).worker=Some(rx);(*APP).cancel=Some(Arc::new(AtomicBool::new(false)));(*APP).cancel_enabled=true;
             let original=(*APP).selected_hv;set_busy(true);select(h,if original==102{103}else{102});let pinned=(*APP).selected_hv==original;

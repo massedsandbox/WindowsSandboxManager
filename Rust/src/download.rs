@@ -134,6 +134,13 @@ pub fn custom(url:&str,hash:&str,ext:&str,mode:&str,folder:&Path,report:&dyn Fn(
  if crate::mega::is_url(url){if ext!="vhdx"{return Err("MEGA public file links are supported only for VHDX".into())}return mega_get(url,0,hash,folder,GB,0,report,cancel)}
  get_inner(url,0,&hash.to_ascii_lowercase(),ext,false,mode,folder,0,0,report,cancel)
 }
+// Personal image download uses the same bounded streaming/hash path. The
+// optional publisher byte count is applied before accepting or allocating data.
+pub fn personal_vhdx(url:&str,hash:&str,expected:u64,mode:&str,folder:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
+ validate_custom(url,hash)?;
+ if crate::mega::is_url(url){return mega_get(url,expected,hash,folder,GB,0,report,cancel)}
+ get_inner(url,expected,&hash.to_ascii_lowercase(),"vhdx",false,mode,folder,GB,0,report,cancel)
+}
 // Direct-download path with a guest RAM/metadata reserve and a monitored host budget.
 pub fn for_vm(url:&str,hash:&str,expected:u64,mode:&str,folder:&Path,ram:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  validate_custom(url,hash)?;let reserve=ram.checked_mul(1048576).and_then(|v|v.checked_add(2*GB)).ok_or("Size overflow")?;

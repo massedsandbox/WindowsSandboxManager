@@ -3,7 +3,7 @@
 use crate::{crypto,download,hyper::{self,err,GB},wmi::R};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},os::windows::fs::{MetadataExt,OpenOptionsExt},sync::atomic::{AtomicBool,Ordering},time::Instant};
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Entry{pub url:String,pub hash:String}
+pub struct Entry{pub url:String,pub hash:String,pub bytes:u64}
 const MAX: u64=8192;
 fn allowed(mode:&str)->bool{matches!(mode,"win10"|"win11"|"win11-21h2")}
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -43,13 +43,20 @@ fn folder()->R<PathBuf>{Ok(hyper::root()?.parent().ok_or("Missing catalog parent
 fn validate(url:&str,hash:&str)->R<Entry>{
  if url.len()>4096||url.contains('?')||url.chars().any(|c|c.is_control()){return Err("Saved catalog sources must be stable HTTPS or public MEGA file links, without query credentials.".into())}
  download::validate_custom(url,hash)?;
- Ok(Entry{url:url.to_owned(),hash:hash.to_ascii_lowercase()})
+ Ok(Entry{url:url.to_owned(),hash:hash.to_ascii_lowercase(),bytes:0})
 }
 fn filename(mode:&str)->R<PathBuf>{if !allowed(mode){return Err("Invalid catalog edition".into())}Ok(folder()?.join(format!("{mode}.txt")))}
+pub fn personal_bytes(s:&str)->R<u64>{if s.trim().is_empty(){return Ok(0)}let n=s.trim().parse::<u64>().map_err(|_|"Enter size in exact bytes (optional)")?;if n==0||(1024*1024..=128*GB).contains(&n){Ok(n)}else{Err("Image size outside supported range".into())}}
 fn decode(mode:&str,data:&str)->R<Entry>{
+ if data.len()>MAX as usize||!allowed(mode){return Err("Invalid personal catalog size or edition".into())}
  let lines:Vec<_>=data.lines().collect();
- if !allowed(mode)||lines.len()!=4||lines[0]!="WSM-IMAGE-CATALOG-1"||lines[1]!=mode{return Err("Invalid catalog entry or wrong edition".into())}
- validate(lines[2],lines[3])
+ if !matches!(lines.len(),4|5)||lines[1]!=mode{return Err("Invalid catalog entry or wrong edition".into())}
+ let mut e=validate(lines[2],lines[3])?;
+ match (lines[0],lines.len()){("WSM-IMAGE-CATALOG-1",4)=>{},("WSM-IMAGE-CATALOG-2",5)=>e.bytes=personal_bytes(lines[4])?,_=>return Err("Unsupported personal catalog schema".into())}Ok(e)
+}
+pub fn read_personal(mode:&str,path:&Path)->R<Entry>{
+ if hyper::safe_file(path)?.len()>MAX{return Err("Personal source file too large".into())}
+ decode(mode,&fs::read_to_string(path).map_err(err)?)
 }
 pub fn load(mode:&str)->R<Option<Entry>>{
  let p=filename(mode)?;
@@ -61,12 +68,12 @@ pub fn load(mode:&str)->R<Option<Entry>>{
 }
 #[link(name="kernel32")]extern "system"{fn MoveFileExW(old:*const u16,new:*const u16,flags:u32)->i32;}
 fn wide(p:&Path)->Vec<u16>{use std::os::windows::ffi::OsStrExt;p.as_os_str().encode_wide().chain(Some(0)).collect()}
-pub fn save(mode:&str,url:&str,hash:&str)->R<Entry>{
- let entry=validate(url,hash)?;let dst=filename(mode)?;let dir=folder()?;
+pub fn save(mode:&str,url:&str,hash:&str,bytes:u64)->R<Entry>{
+ let mut entry=validate(url,hash)?;entry.bytes=personal_bytes(&bytes.to_string())?;let dst=filename(mode)?;let dir=folder()?;
  fs::create_dir_all(&dir).map_err(err)?;hyper::safe_dir(&dir)?;
  match fs::symlink_metadata(&dst){Ok(_)=>{if hyper::safe_file(&dst)?.len()>MAX{return Err("Existing catalog entry is invalid".into())}},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(err(e))}
  let tmp=dir.join(format!("entry-{}.tmp",hyper::unique()));let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(err)?;
- let result=(||{writeln!(f,"WSM-IMAGE-CATALOG-1\n{mode}\n{}\n{}",entry.url,entry.hash).map_err(err)?;f.sync_all().map_err(err)?;drop(f);
+ let result=(||{writeln!(f,"WSM-IMAGE-CATALOG-2\n{mode}\n{}\n{}\n{}",entry.url,entry.hash,entry.bytes).map_err(err)?;f.sync_all().map_err(err)?;drop(f);
  if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&dst).as_ptr(),1|8)}==0{return Err(err(std::io::Error::last_os_error()))}Ok(())})();
  if result.is_err(){let _=fs::remove_file(&tmp);}result?;Ok(entry)
 }
@@ -108,5 +115,7 @@ pub fn self_test()->bool{
  let mega_sample=sample.replace(url,&mega_url);
  let mega_ok=public_decode("win10",&mega_sample).map(|x|x.map(|e|e.entry.url))==Ok(Some(mega_url.clone()))&&public_decode("win10",&mega_sample.replace("/file/","/folder/")).is_err()&&public_decode("win10",&mega_sample.replace("https://","http://")).is_err();
  let valid=mega_ok&&public_decode("win10",&sample).map(|e|e.map(|p|p.bytes))==Ok(Some(2097152))&&public_decode("win10",missing)==Ok(None)&&public_decode("win11",&sample).is_err()&&public_decode("win10",&sample.replace("2097152","0")).is_err()&&public_decode("win10",&sample.replace("x64","arm64")).is_err()&&public_decode("win10",&sample.replace("https://","http://")).is_err()&&public_decode("win10",&format!("{missing}unexpected")).is_err();
+ let v2=format!("WSM-IMAGE-CATALOG-2\nwin10\n{mega_url}\n{hash}\n8388608000\n");
+ if decode("win10",&v2).map(|e|e.bytes)!=Ok(8388608000)||decode("win11",&v2).is_ok()||decode("win10",&v2.replace("8388608000","9")).is_ok()||decode("win10",&v2.replace("8388608000","18446744073709551616")).is_ok()||decode("win10",&data).map(|e|e.bytes)!=Ok(0){return false}
  valid&&decode("win10",&data).map(|x|x.hash)==Ok(hash.to_ascii_lowercase())&&decode("win11",&data).is_err()&&validate("http://example.com/x",&hash).is_err()&&validate("https://example.com/file?token=x",&hash).is_err()&&validate(url,"bad").is_err()&&filename("../win10").is_err()
 }

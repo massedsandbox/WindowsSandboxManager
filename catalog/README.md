@@ -29,3 +29,7 @@ VM Security settings when prompted. Encrypted guest disks are not exported.
 Newly downloaded ISO files are removed after success; failed preparations and local
 ISO files are preserved. The first boot of the generalized VHDX requires OOBE.
 Only publish VHDX where the Windows license permits redistribution.
+
+### RC15: My images (local catalog)
+
+Use the separate My images tab for personal MEGA/HTTPS images. Existing v1 saved URLs migrate on next save. A v2 source TXT contains five newline-terminated fields: header, edition, URL, SHA-256 and optional exact byte count (0 means unknown). The website exports this TXT entirely within the browser. Import Source validates the selected edition, URL, hash and byte count, then asks before replacing a locally saved source. No personal link is published in public manifests. Download Only rechecks the hash and can reuse a cached file. Prepare VM uses a differencing disk over the verified cached VHDX and leaves the isolated VM powered off. Never merge or move an in-use base.
