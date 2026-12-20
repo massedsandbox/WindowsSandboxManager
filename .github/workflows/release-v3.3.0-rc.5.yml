@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.5 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.5.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50617108595 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.5.exe
+          echo '2dd076df5e871ba2089126c271768c51a26f4c3928dad1c158d6f1b597a23cf5  WindowsSandboxManager_Rust_v3.3.0-rc.5.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.5 WindowsSandboxManager_Rust_v3.3.0-rc.5.exe --target 50664ab9e477ab755cd7a09aa060842f17e84fb0 --title "Windows Sandbox Manager — Rust 3.3.0-rc.5" --prerelease --notes "One-click Microsoft Evaluation ISO download and guest-only Windows Setup from the profile or Tools tab. Preflight checks Hyper-V and disk budget before downloading and creating any VM profile. Free-space reserve checked during transfer; optical image signature and historical pinned hashes checked. Cancelled or failed downloads leave no VM profile. Only the new owned VHDX and read-only DVDs are attached, with no host disk mounts, networking or device redirection during setup. English evaluation media, historical links may expire; current Windows 11 SHA-256 is recorded, not independently pinned. DVD boot prompt, virtual TPM and OOBE may require user interaction. Windows CI self-tests and Win32 smoke test passed (96 ms cold UI); live Hyper-V installation remains untested. C# unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.5" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
