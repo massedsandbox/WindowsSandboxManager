@@ -410,8 +410,8 @@ mod win {
     }
     unsafe fn choose_file(h:H,save:bool)->Option<PathBuf>{choose_file_filter(h,save,"WSM LAB TSV\0*.tsv\0All files\0*.*\0\0")}
     unsafe fn choose_file_filter(h:H,save:bool,filter:&str)->Option<PathBuf>{
-        let filter:Vec<u16>=filter.encode_utf16().collect();
-        let is_vhdx=filter.starts_with("VHDX");let mut filename=[0u16;4096];if save{let tmp=wide(if is_vhdx{"Windows-base.vhdx"}else{"wsm-lab.tsv"});filename[..tmp.len()].copy_from_slice(&tmp);}
+        let is_vhdx=filter.starts_with("VHDX");let filter:Vec<u16>=filter.encode_utf16().collect();
+        let mut filename=[0u16;4096];if save{let tmp=wide(if is_vhdx{"Windows-base.vhdx"}else{"wsm-lab.tsv"});filename[..tmp.len()].copy_from_slice(&tmp);}
         let ext=wide(if is_vhdx{"vhdx"}else{"tsv"});let mut d:OpenFileName=mem::zeroed();d.size=mem::size_of::<OpenFileName>() as u32;d.owner=h;d.filter=filter.as_ptr();d.file=filename.as_mut_ptr();d.max_file=filename.len() as u32;d.default_ext=ext.as_ptr();d.flags=0x800|0x80000|if save{0x2}else{0x1000};
         let ok=if save{GetSaveFileNameW(&mut d)}else{GetOpenFileNameW(&mut d)};
         if ok==0{return None;}let n=filename.iter().position(|&c|c==0).unwrap_or(filename.len());Some(PathBuf::from(OsString::from_wide(&filename[..n])))
