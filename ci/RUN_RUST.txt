@@ -73,3 +73,9 @@ RC9: WSM Image Catalog is a lazy-loaded eighth tab with independent local per-ed
 RC10: Get VHDX from website reads an on-demand bounded public manifest and falls back to the repository if Pages is unavailable. No image currently published. Exact edition, size, SHA-256 checks; no host disk mounting.
 
 RC11: Native public MEGA file links, AES-CTR and SHA-256 validation, limited within-job resume, no background downloader; live transfers require verification.
+
+RC14 Image Catalog recovery:
+- Select the original Windows profile, then Recover builder. Select profile.txt inside the original WSM-ImageBuilder-* directory. Select a new .vhdx destination on the same drive outside that directory.
+- Running builder: requires original verified setup media, isolation, and enabled KVP; waits for authenticated guest state and shutdown, without reboot or reinstall.
+- Stopped builder: shut down cleanly and remove both installer DVD media in Hyper-V Manager. Keep the original VM and disk; recovery validates VM identity, standalone storage and isolation, disables temporary KVP, and detaches/moves the disk without mounting it. It does not verify guest Sysprep, OS edition, decryption, or bootability. Use privately, not as a verified public catalog image. It leaves VM configuration and ISO/auxiliary files intact.
+- On failure/cancellation after detachment, retry using the same profile.txt if system.vhdx remains in the builder directory. If the disk already moved, do not overwrite it. SHA-256 is integrity, not proof of guest safety.

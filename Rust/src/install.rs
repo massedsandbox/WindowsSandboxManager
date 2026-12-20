@@ -180,7 +180,6 @@ pub fn prepare(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:
 // Standalone one-shot builder: work on the destination volume and relocate
 // only the detached, verified disk. No duplicate multi-GiB VHDX or host mount.
 pub fn build_image(hv:&Hv,mode:&str,local_iso:Option<&Path>,dest:&Path,capacity:u64,budget:u64,ram:u64,cpu:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<String>{
- use std::os::windows::fs::OpenOptionsExt;
  let dir=dest.parent().ok_or("Missing export folder")?;hyper::safe_dir(dir)?;
  if dest.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("vhdx"))!=Some(true){return Err("Choose a new VHDX filename".into())}
  let filename=dest.file_name().and_then(|s|s.to_str()).ok_or("Invalid output name")?;
@@ -221,20 +220,7 @@ pub fn build_image(hv:&Hv,mode:&str,local_iso:Option<&Path>,dest:&Path,capacity:
   hv.compact(&mut p,false)?;
   cancelled(cancel)?;
   let disk=hv.detach_builder_disk(&mut p)?;
-  report("Standalone disk detached. Calculating SHA-256…".into());
-  let mut input=fs::OpenOptions::new().read(true).share_mode(1).open(&disk).map_err(err)?;
-  let meta=input.metadata().map_err(err)?;let len=meta.len();if len==0{return Err("Empty VHDX".into())}let mut seen=0;let mut buffer=vec![0;1024*1024];let mut last=std::time::Instant::now();
-  let hash=crypto::hex(&crypto::Sha::new()?.reader_progress(&mut input,&mut buffer,&mut |n|{
-   cancelled(cancel)?;seen=n;if last.elapsed().as_millis()>=500{report(format!("Hashing: {:.1}%",100.0*n as f64/len as f64));last=std::time::Instant::now()}Ok(())
-  })?);
-  if seen!=len||input.metadata().map_err(err)?.last_write_time()!=meta.last_write_time(){return Err("Disk changed while hashing".into())}
-  drop(input);cancelled(cancel)?;hv.standalone(&disk)?;
-  hyper::move_new(&disk,dest)?;let moved=hyper::safe_file(dest)?;if moved.len()!=len||moved.last_write_time()!=meta.last_write_time(){return Err("Output metadata changed; reverify before use".into())}
-  // The disk is safely outside the VM directory before removing the now
-  // empty temporary VM. On cleanup failure leave it intact and report it.
-  let cleanup=match hv.remove_empty_builder(&p){Ok(())=>"Temporary empty VM removed.".to_owned(),Err(e)=>format!("Temporary VM left off for manual cleanup: {e}")};
-  let note=match write_new(&side,format!("{hash}  {filename}\n").as_bytes()){Ok(())=>"SHA-256 file saved.",Err(_)=>"SHA-256 file not saved; copy the hash below."};
-  Ok(format!("Generalized {os} Evaluation VHDX ready (first boot OOBE).\n{}\nSize: {:.2} GiB\nSHA-256: {hash}\n{note}\n{cleanup}\nUpload only where licensed to distribute. No upload performed.",dest.display(),len as f64/GB as f64))
+  export_builder(hv,&p,disk,dest,true,report,cancel)
  })();
  let cached_meta=iso_lock.metadata().ok();drop(iso_lock);
  match result{
@@ -252,6 +238,53 @@ pub fn build_image(hv:&Hv,mode:&str,local_iso:Option<&Path>,dest:&Path,capacity:
   }
   Err(e)=>Err(format!("{e} | Builder files: {} | ISO preserved: {}",folder.display(),source.display()))
  }
+}
+// Move (not copy) the detached standalone VHDX on the same local volume.
+// The recovered/manual mode is explicitly NOT an attestation of guest state.
+fn export_builder(hv:&Hv,p:&Profile,disk:PathBuf,dest:&Path,verified:bool,report:&dyn Fn(String),cancel:&AtomicBool)->R<String>{
+ use std::os::windows::fs::OpenOptionsExt;
+ let filename=dest.file_name().and_then(|n|n.to_str()).ok_or("Invalid VHDX filename")?;
+ let side=dest.with_extension("vhdx.sha256");
+  report("Standalone disk detached. Calculating SHA-256…".into());
+  let mut input=fs::OpenOptions::new().read(true).share_mode(1).open(&disk).map_err(err)?;
+  let meta=input.metadata().map_err(err)?;let len=meta.len();if len==0{return Err("Empty VHDX".into())}let mut seen=0;let mut buffer=vec![0;1024*1024];let mut last=std::time::Instant::now();
+  let hash=crypto::hex(&crypto::Sha::new()?.reader_progress(&mut input,&mut buffer,&mut |n|{
+   cancelled(cancel)?;seen=n;if last.elapsed().as_millis()>=500{report(format!("Hashing: {:.1}%",100.0*n as f64/len as f64));last=std::time::Instant::now()}Ok(())
+  })?);
+  if seen!=len||input.metadata().map_err(err)?.last_write_time()!=meta.last_write_time(){return Err("Disk changed while hashing".into())}
+  drop(input);cancelled(cancel)?;hv.standalone(&disk)?;
+  hyper::move_new(&disk,dest)?;let moved=hyper::safe_file(dest)?;if moved.len()!=len||moved.last_write_time()!=meta.last_write_time(){return Err("Output metadata changed; reverify before use".into())}
+  let cleanup=if verified{match hv.remove_empty_builder(p){Ok(())=>"Temporary empty VM removed.".to_owned(),Err(e)=>format!("Temporary VM left off for manual cleanup: {e}")}}else{"Recovered VM and builder files retained; disk detached. Do not start the empty VM.".to_owned()};
+  let note=match write_new(&side,format!("{hash}  {filename}\n").as_bytes()){Ok(())=>"SHA-256 file saved.",Err(_)=>"SHA-256 file not saved; copy the hash below."};
+  let status=if verified{"Generalized Windows Evaluation VHDX ready (first boot OOBE)."}else{"PRIVATE RECOVERY ONLY: guest edition, Sysprep/OOBE, decryption and bootability were not verified. Do not publish as a verified catalog image."};
+  Ok(format!("{status}\n{}\nSize: {:.2} GiB\nSHA-256: {hash}\n{note}\n{cleanup}\nUpload only where licensed to distribute. No upload performed.",dest.display(),len as f64/GB as f64))
+}
+pub fn recover_image(hv:&Hv,mode:&str,profile:&Path,dest:&Path,report:&dyn Fn(String),cancel:&AtomicBool)->R<String>{
+ let mut p=Profile::load_builder(mode,profile)?;
+ let dir=dest.parent().ok_or("Missing output folder")?;hyper::safe_dir(dir)?;
+ // Reject cross-volume output before detaching anything. No multi-GiB copy.
+ if !p.folder.to_string_lossy()[..2].eq_ignore_ascii_case(&dir.to_string_lossy()[..2])||dir.ancestors().any(|a|hyper::same(a,&p.folder)){return Err("Choose a new VHDX outside the builder folder on the same drive".into())}
+ let filename=dest.file_name().and_then(|n|n.to_str()).ok_or("Invalid output name")?;
+ if filename.contains(['\r','\n',':'])||dest.extension().and_then(|n|n.to_str()).map(|n|n.eq_ignore_ascii_case("vhdx"))!=Some(true){return Err("Choose a new .vhdx file".into())}
+ let side=dest.with_extension("vhdx.sha256");
+ for path in [dest,side.as_path()]{match fs::symlink_metadata(path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},_=>return Err("Output or SHA-256 file already exists; no overwrite".into())}}
+ cancelled(cancel)?;
+ let verified=if hv.off(&p)?{false}else{
+  hv.basic()?;
+  report("Resuming existing running image builder; no new VM or ISO…".into());
+  hv.resume_image_builder(&mut p,report,cancel)?;
+  true
+ };
+ cancelled(cancel)?;
+ let disk=if verified{
+  report("Verified Sysprep and clean shutdown; compacting without host mount…".into());
+  hv.compact(&mut p,false)?;
+  cancelled(cancel)?;hv.detach_builder_disk(&mut p)?
+ }else{
+  report("Recovering stopped builder; guest preparation not attested. No boot or host mount…".into());
+  hv.recover_builder_disk(&mut p)?
+ };
+ export_builder(hv,&p,disk,dest,verified,report,cancel)
 }
 pub fn observer_iso(p:&Profile)->R<PathBuf>{
  let path=p.folder.join("lab-observer.iso");let bytes=iso("OBSERVER.EXE",compat_observer::verified_bytes()?)?;

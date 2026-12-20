@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.13 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.14 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -51,7 +51,7 @@ mod win {
     const HV_CAM:usize=290;const HV_MIC:usize=291;const HV_CLIP:usize=292;const HV_SWITCHES:usize=293;
     const TOOL_URL:usize=294;const TOOL_HASH:usize=295;const TOOL_VHDX:usize=296;const TOOL_WIM:usize=297;const TOOL_ESD:usize=298;const DBI_SCAN:usize=299;const DBI_BUILD:usize=300;const TOOL_STATUS:usize=301;const CANCEL_WORK:usize=302;const CLEAN_BASE:usize=303;const OPEN_DATA:usize=304;const COPY_DIAG:usize=305;const REM_WINDOW:usize=306;const REM_SYSTEM:usize=307;const GITHUB:usize=308;const LAB_FILTER:usize=309;const LAB_COMMAND:usize=310;const G_FILE_LIMIT:usize=311;const G_ACL_LIMIT:usize=312;
     const LAB_VM_STATUS:usize=317;const LAB_RUN_APP:usize=318;const G_APP:usize=319;const LAB_OPEN_LOGS:usize=320;const LAB_DISK:usize=321;const LAB_LEGACY:usize=322;const LAB_AUDIT:usize=323;const OP_STATUS:usize=324;const HV_CHECK:usize=325;const PROFILE_FOLDER:usize=326;const TOOL_PREP_VHDX:usize=327;const HV_DOWNLOAD:usize=328;const TOOL_AUTO:usize=329;const TOOL_ISO_SOURCE:usize=330;const TOOL_VM_SOURCE:usize=331;
-    const CAT_WIN10:usize=332;const CAT_WIN11:usize=333;const CAT_21H2:usize=334;const CAT_URL:usize=335;const CAT_HASH:usize=336;const CAT_STATE:usize=337;const CAT_SAVE:usize=338;const CAT_CLEAR:usize=339;const CAT_GET:usize=340;const CAT_FILE:usize=341;const CAT_IMPORT:usize=342;const CAT_ISO:usize=343;const CAT_EXPORT:usize=344;const CAT_PROGRESS:usize=345;const CAT_REMOTE:usize=348;const CAT_BUILD:usize=349;
+    const CAT_WIN10:usize=332;const CAT_WIN11:usize=333;const CAT_21H2:usize=334;const CAT_URL:usize=335;const CAT_HASH:usize=336;const CAT_STATE:usize=337;const CAT_SAVE:usize=338;const CAT_CLEAR:usize=339;const CAT_GET:usize=340;const CAT_FILE:usize=341;const CAT_IMPORT:usize=342;const CAT_ISO:usize=343;const CAT_EXPORT:usize=344;const CAT_PROGRESS:usize=345;const CAT_REMOTE:usize=348;const CAT_BUILD:usize=349;const CAT_RECOVER:usize=350;
     const WM_CTLCOLORLISTBOX:u32=0x134;const LB_ADDSTRING:u32=0x180;const LB_RESETCONTENT:u32=0x184;const LB_SETHORIZONTALEXTENT:u32=0x194;
     const WS_VSCROLL:u32=0x00200000;const WS_HSCROLL:u32=0x00100000;
 
@@ -506,8 +506,14 @@ mod win {
             if matches!(id,HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD)&&checked(HV_FIXED)&&budget>0&&budget<capacity+ram*1048576+2*GB{return Err("Fixed disk budget must include capacity + RAM + 2 GiB".into())}(ram,cpu,capacity,budget)
         }else{(2048,2,40*GB,0)};
         let file_filter=if id==HV_IMPORT{"VHDX (*.vhdx)\0*.vhdx\0\0"}else{"Bootable Windows ISO (*.iso)\0*.iso\0\0"};
-        let mut path=if id==CAT_EXPORT{match choose_file_filter(h,true,"VHDX (*.vhdx)\0*.vhdx\0\0"){Some(p)=>Some(p),None=>return Ok(None)}}else if matches!(id,HV_IMPORT|HV_MEDIA|DBI_SCAN|DBI_BUILD){match choose_file_filter(h,false,if matches!(id,DBI_SCAN|DBI_BUILD){"WIM (*.wim)\0*.wim\0\0"}else{file_filter}){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
-        let dest=if id==CAT_BUILD{
+        let mut path=if id==CAT_RECOVER{match choose_file_filter(h,false,"WSM profile (profile.txt)\0profile.txt\0\0"){Some(p)=>Some(p),None=>return Ok(None)}}else if id==CAT_EXPORT{match choose_file_filter(h,true,"VHDX (*.vhdx)\0*.vhdx\0\0"){Some(p)=>Some(p),None=>return Ok(None)}}else if matches!(id,HV_IMPORT|HV_MEDIA|DBI_SCAN|DBI_BUILD){match choose_file_filter(h,false,if matches!(id,DBI_SCAN|DBI_BUILD){"WIM (*.wim)\0*.wim\0\0"}else{file_filter}){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
+        let dest=if id==CAT_RECOVER{
+            let prompt=tr("Продолжить существующую сборку без установки? Если VM работает, ожидаем подтверждение KVP. Если она выключена, оба ISO должны быть отключены; VHDX будет отсоединён и перемещён на тот же диск. Ручной образ НЕ проверен на Sysprep, шифрование и редакцию: только личное использование, не публикуйте как проверенный. Исходные ISO и файлы сборки сохраняются. Продолжить?",
+                "Продовжити наявну збірку без інсталяції? Якщо VM працює, очікуємо KVP. Якщо вимкнена, від'єднайте обидва ISO; VHDX буде від'єднано і перенесено на той самий диск. Ручний образ НЕ перевірено на Sysprep, шифрування та редакцію: лише особисте використання. ISO і файли збірки зберігаються. Продовжити?",
+                "Recover an existing builder without reinstalling? If running, wait for KVP proof. If off, remove both DVDs; its VHDX will be detached and moved on the same drive. Manual recovery is NOT verified for Sysprep, encryption or edition: private use only, do not publish as verified. ISO and builder files are retained. Continue?");
+            if MessageBoxW(h,wide(prompt).as_ptr(),wide("WSM Image Builder").as_ptr(),0x124)!=6{return Ok(None)}
+            match choose_file_filter(h,true,"VHDX (*.vhdx)\0*.vhdx\0\0"){Some(p)=>Some(p),None=>return Ok(None)}
+        }else if id==CAT_BUILD{
             if t!=102&&(ram<4096||cpu<2){return Err(tr("Для Windows 11 нужны минимум 4096 МБ ОЗУ и 2 vCPU.","Для Windows 11 потрібно щонайменше 4096 МБ ОЗП і 2 vCPU.","Windows 11 requires at least 4096 MiB RAM and 2 vCPU.").into())}
             let prompt=tr("Создать готовый VHDX из проверенного английского Windows Evaluation? Установка и Sysprep внутри новой изолированной VM. KVP только на время подготовки, без сети и доступа к дискам хоста. Для Windows 11: vTPM и Secure Boot, иногда требуется подтверждение TPM в Hyper-V Manager. Применяются условия лицензии Windows. Новый скачанный ISO удаляется после успеха. Готовый VHDX: OOBE при первом запуске.\n\nДа — скачать ISO автоматически.\nНет — выбрать проверенный ISO с диска.\nОтмена — ничего не делать.",
                 "Створити VHDX із перевіреного англійського Windows Evaluation? Встановлення і Sysprep у новій ізольованій VM. KVP тимчасово, без мережі та доступу до дисків хоста. Windows 11: vTPM і Secure Boot, іноді потрібно підтвердження TPM у Hyper-V Manager. Діють умови ліцензії. Новий ISO видаляється після успіху. Перший запуск: OOBE.\n\nТак — завантажити ISO автоматично.\nНі — обрати перевірений ISO з диска.\nСкасувати — нічого не робити.",
@@ -560,7 +566,7 @@ mod win {
         }}
     }
     unsafe fn set_busy(busy:bool){
-        for id in [102,103,104,GO_BACKEND,GO_LAB,HV_IMPORT,HV_MEDIA,HV_GET,HV_READY,HV_STOP,HV_EMERGENCY,LAB_EMERGENCY,HV_COMPACT,HV_RESTORE,HV_REFRESH,HV_SWITCHES,DBI_SCAN,DBI_BUILD,TOOL_VHDX,TOOL_WIM,TOOL_ESD,CLEAN_BASE,HV_CHECK,TOOL_PREP_VHDX,HV_DOWNLOAD,TOOL_AUTO,CAT_WIN10,CAT_WIN11,CAT_21H2,CAT_SAVE,CAT_CLEAR,CAT_GET,CAT_FILE,CAT_IMPORT,CAT_ISO,CAT_EXPORT,CAT_REMOTE,CAT_BUILD]{let h=get(id);if h!=0{EnableWindow(h,(!busy) as i32);}}
+        for id in [102,103,104,GO_BACKEND,GO_LAB,HV_IMPORT,HV_MEDIA,HV_GET,HV_READY,HV_STOP,HV_EMERGENCY,LAB_EMERGENCY,HV_COMPACT,HV_RESTORE,HV_REFRESH,HV_SWITCHES,DBI_SCAN,DBI_BUILD,TOOL_VHDX,TOOL_WIM,TOOL_ESD,CLEAN_BASE,HV_CHECK,TOOL_PREP_VHDX,HV_DOWNLOAD,TOOL_AUTO,CAT_WIN10,CAT_WIN11,CAT_21H2,CAT_SAVE,CAT_CLEAR,CAT_GET,CAT_FILE,CAT_IMPORT,CAT_ISO,CAT_EXPORT,CAT_REMOTE,CAT_BUILD,CAT_RECOVER]{let h=get(id);if h!=0{EnableWindow(h,(!busy) as i32);}}
         render_operation();
     }
     unsafe fn start_worker(h:H,id:usize)->Result<(),String>{
@@ -584,7 +590,7 @@ mod win {
             text(CAT_STATE,tr("Проверяю публичный каталог…","Перевіряю публічний каталог…","Checking public catalog…"));
         }
         let req=match hv_request(id,h)?{Some(x)=>x,None=>return Ok(())};let (tx,rx)=mpsc::channel();
-        let cancel=Arc::new(AtomicBool::new(false));(*APP).cancel=Some(cancel.clone());(*APP).cancel_enabled=matches!(id,HV_GET|HV_MEDIA|DBI_SCAN|DBI_BUILD|TOOL_VHDX|TOOL_WIM|TOOL_ESD|TOOL_PREP_VHDX|CAT_EXPORT|CAT_REMOTE|CAT_BUILD);
+        let cancel=Arc::new(AtomicBool::new(false));(*APP).cancel=Some(cancel.clone());(*APP).cancel_enabled=matches!(id,HV_GET|HV_MEDIA|DBI_SCAN|DBI_BUILD|TOOL_VHDX|TOOL_WIM|TOOL_ESD|TOOL_PREP_VHDX|CAT_EXPORT|CAT_REMOTE|CAT_BUILD|CAT_RECOVER);
         (*APP).operation_target=(*APP).selected_hv;(*APP).last_error.clear();(*APP).worker=Some(rx);operation_status(tr("Подготовка операции…","Підготовка операції…","Preparing operation…").to_owned());set_busy(true);SetTimer(h,5,100,0);
         std::thread::spawn(move||{let progress=|s:String|{let _=tx.send(WorkerEvent::Progress(s));};
             let select=|items:Vec<media::Choice>|->Result<u32,String>{let (sx,rx)=mpsc::sync_channel(1);tx.send(WorkerEvent::Pick(items,sx)).map_err(hyper::err)?;rx.recv().map_err(hyper::err)?.ok_or("Image selection cancelled".into())};
@@ -632,6 +638,13 @@ mod win {
                         hv.disable_enhanced_idle()?;
                     }
                     hv.basic()?;
+                }
+                if id==CAT_RECOVER{
+                    let dest=req.dest.as_ref().ok_or("Missing recovery output")?;
+                    let profile=req.path.as_ref().ok_or("Missing builder profile")?;
+                    let result=install::recover_image(&hv,&req.mode,profile,dest,&progress,&cancel).map_err(|e|format!("{e} | Builder profile: {} | Output: {}",profile.display(),dest.display()))?;
+                    if let Some(dir)=dest.parent(){let _=tx.send(WorkerEvent::BuilderFolder(dir.to_path_buf()));}
+                    return Ok(result)
                 }
                 if id==CAT_BUILD{
                     let dest=req.dest.as_ref().ok_or("Missing output VHDX path")?;
@@ -759,7 +772,7 @@ mod win {
             },
             WorkerEvent::Done(res,origin)=>{let prepare=origin==CAT_REMOTE&&res.is_ok()&&(*APP).tab==108&&(*APP).public_entry.as_ref().map(|(t,_)|*t==(*APP).selected_hv).unwrap_or(false)&&!(*APP).cancel.as_ref().map(|c|c.load(Ordering::Relaxed)).unwrap_or(false);(*APP).worker=None;(*APP).cancel=None;(*APP).cancel_enabled=false;KillTimer(h,5);set_busy(false);
                 
-                match res{Ok(s)=>{if !s.is_empty(){operation_status(s.clone());if matches!(origin,DBI_SCAN|DBI_BUILD|TOOL_VHDX|HV_CHECK|TOOL_PREP_VHDX|CAT_EXPORT|CAT_BUILD){message(h,&s);}}},Err(e)=>{(*APP).last_error=e.clone();operation_status(tr("Операция не завершена. Подробности — в настройках → диагностика.","Операцію не завершено. Подробиці — в налаштуваннях → діагностика.","Operation incomplete. See Settings → Copy diagnostics.").to_owned());message(h,&e);}}
+                match res{Ok(s)=>{if !s.is_empty(){operation_status(s.clone());if matches!(origin,DBI_SCAN|DBI_BUILD|TOOL_VHDX|HV_CHECK|TOOL_PREP_VHDX|CAT_EXPORT|CAT_BUILD|CAT_RECOVER){message(h,&s);}}},Err(e)=>{(*APP).last_error=e.clone();operation_status(tr("Операция не завершена. Подробности — в настройках → диагностика.","Операцію не завершено. Подробиці — в налаштуваннях → діагностика.","Operation incomplete. See Settings → Copy diagnostics.").to_owned());message(h,&e);}}
                 update_view();if prepare{if let Err(e)=start_worker(h,TOOL_PREP_VHDX){message(h,&e);}}
                 if matches!(origin,GO_BACKEND|GO_LAB|HV_GET|HV_MEDIA)&&!(*APP).budget_watch{(*APP).budget_watch=true;SetTimer(h,6,4000,0);}
             },WorkerEvent::Monitor(_)=>{}
@@ -801,7 +814,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..8{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*51,230,43);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.13 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.14 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -887,8 +900,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         add("BUTTON","",CAT_FILE,CATALOG,WS_TABSTOP|OWNER,286,530,218,36);
         add("BUTTON","",CAT_IMPORT,CATALOG,WS_TABSTOP|OWNER,514,530,218,36);
         add("BUTTON","",CAT_ISO,CATALOG,WS_TABSTOP|OWNER,742,530,226,36);
-        add("BUTTON","",CAT_EXPORT,CATALOG,WS_TABSTOP|OWNER,286,575,330,35);
-        add("BUTTON","",CAT_BUILD,CATALOG,WS_TABSTOP|OWNER,626,575,342,35);
+        for (id,x,w) in [(CAT_EXPORT,286,218),(CAT_BUILD,514,218),(CAT_RECOVER,742,226)]{add("BUTTON","",id,CATALOG,WS_TABSTOP|OWNER,x,575,w,35);}
         add("STATIC","",CAT_PROGRESS,CATALOG,0,286,613,682,33);
 },_=>{}
         }
@@ -922,7 +934,8 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             (CAT_GET,tr("Скачать и подготовить VM","Завантажити й підготувати VM","Download & prepare VM")),
             (CAT_FILE,tr("Только скачать","Лише завантажити","Download only")),(CAT_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(CAT_ISO,tr("Установка ISO","Встановлення ISO","Install ISO")),
             (CAT_EXPORT,tr("Экспорт VHDX + SHA-256","Експорт VHDX + SHA-256","Export VHDX + SHA-256")),
-            (CAT_BUILD,tr("Скачать и создать VHDX","Завантажити та створити VHDX","Download & build VHDX")),
+            (CAT_BUILD,tr("Создать VHDX","Створити VHDX","Build VHDX")),
+            (CAT_RECOVER,tr("Восстановить сборку","Відновити збірку","Recover builder")),
             (TOOL_ISO_SOURCE,tr("ISO Microsoft • ссылка","ISO Microsoft • посилання","Microsoft ISO • link")),(TOOL_VM_SOURCE,tr("Готовые VM • источники","Готові VM • джерела","Ready-made VMs • sources")),(TOOL_AUTO,tr("Скачать Windows и установить автоматически","Завантажити Windows та встановити автоматично","Download Windows & install automatically")),(HV_DOWNLOAD,tr("Получить готовый VHDX…","Отримати готовий VHDX…","Get ready-made VHDX…")),(TOOL_PREP_VHDX,tr("Скачать и подготовить VM","Завантажити й підготувати VM","Download & prepare VM")),(TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("Скачать WIM","Завантажити WIM","Download WIM")),(TOOL_ESD,tr("Скачать ESD","Завантажити ESD","Download ESD")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(HV_CHECK,tr("Проверить Hyper-V","Перевірити Hyper-V","Check Hyper-V")),(PROFILE_FOLDER,tr("Папка выбранной VM","Папка вибраної VM","Selected VM folder")),(LAB_COMMAND,tr("Инструкция аудита","Інструкція аудиту","Audit instructions")),
             (HV_FIXED,tr("Фиксированный VHDX","Фіксований VHDX","Fixed VHDX")),(HV_NET,tr("Интернет","Інтернет","Network")),(HV_RESET,tr("Сброс изменений при следующем запуске","Скидання змін при наступному запуску","Reset session changes on next start")),
             (HV_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(HV_MEDIA,tr("Установка из ISO","Встановлення з ISO","Install from ISO")),(HV_GET,tr("Скачать и установить","Завантажити й встановити","Download & install")),(HV_READY,tr("Настройка завершена","Налаштування завершено","Setup complete")),
@@ -1121,7 +1134,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
     unsafe fn draw_button(d:&DrawItem){
         let id=d.id as usize;let app=&*APP;let sidebar=(101..=108).contains(&id);
         let on=(sidebar&&id==app.tab)||((CAT_WIN10..=CAT_21H2).contains(&id)&&id-CAT_WIN10+102==app.selected_hv)||((LIGHT..=BEAUTIFUL).contains(&id)&&id-LIGHT==app.quality&&app.glass)||((LANG_RU..=LANG_EN).contains(&id)&&id-LANG_RU==app.lang);
-        let primary=id==GO_NATIVE||id==GO_BACKEND||id==GO_LAB||id==LAB_NATIVE||id==G_START||id==TOOL_PREP_VHDX||id==TOOL_AUTO||id==HV_GET||id==CAT_REMOTE||id==CAT_BUILD||on;
+        let primary=id==GO_NATIVE||id==GO_BACKEND||id==GO_LAB||id==LAB_NATIVE||id==G_START||id==TOOL_PREP_VHDX||id==TOOL_AUTO||id==HV_GET||id==CAT_REMOTE||id==CAT_BUILD||id==CAT_RECOVER||on;
         let pressed=d.state&1!=0;let disabled=d.state&4!=0&&id!=PREVIEW;
         let mut r=d.rect;FillRect(d.dc,&r,if sidebar{app.side}else{app.bg});r.left+=1;r.top+=1;r.right-=1;r.bottom-=1;
         let danger=matches!(id,HV_EMERGENCY|LAB_EMERGENCY|CANCEL_WORK);let mut fill=if disabled{rgb(24,36,48)}else if danger{rgb(115,39,52)}else if primary{rgb(24,94,105)}else{rgb(28,49,65)};
@@ -1175,7 +1188,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                 else if id==CAT_CLEAR{if (*APP).worker.is_none()&&MessageBoxW(h,wide(tr("Убрать сохранённую ссылку? VHDX и VM останутся.","Видалити збережене посилання? VHDX та VM залишаться.","Clear the saved link? VHDX and VM files stay unchanged.")).as_ptr(),wide("WSM Image Catalog").as_ptr(),0x124)==6{match catalog::clear(mode((*APP).selected_hv)){Ok(())=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}}
                 else if id==CAT_REMOTE{if let Err(e)=start_worker(h,CAT_REMOTE){message(h,&e);}}
                 else if matches!(id,CAT_GET|CAT_FILE|CAT_IMPORT|CAT_EXPORT){let op=match id{CAT_GET if input(CAT_URL).trim().is_empty()&&input(CAT_HASH).trim().is_empty()=>CAT_REMOTE,CAT_GET=>TOOL_PREP_VHDX,CAT_FILE=>TOOL_VHDX,CAT_IMPORT=>HV_IMPORT,_=>CAT_EXPORT};if let Err(e)=start_worker(h,op){message(h,&e);}}
-                else if id==CAT_BUILD{if let Err(e)=start_worker(h,CAT_BUILD){message(h,&e);}}
+                else if matches!(id,CAT_BUILD|CAT_RECOVER){if let Err(e)=start_worker(h,id){message(h,&e);}}
                 else if id==CAT_ISO{if (*APP).worker.is_none(){let t=(*APP).selected_hv;select(h,t);if let Err(e)=start_worker(h,HV_GET){message(h,&e);}}}
                 else if id==TOOL_AUTO{if (*APP).worker.is_none(){let target=(*APP).selected_hv;select(h,target);if let Err(e)=start_worker(h,HV_GET){message(h,&e);}}}
                 else if id==FULL{toggle_full(h);}
@@ -1201,7 +1214,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::profile_folder(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|dir|{hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.13\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.14\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         TOOL_ISO_SOURCE=>download::official_iso_link(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|url|launch(h,Path::new(url),"")),
@@ -1244,7 +1257,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*51.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.13 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.14 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -1257,7 +1270,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         initialise();chrome(h);ShowWindow(h,window.2);UpdateWindow(h);
         if smoke{let n=(&(*APP).controls).len();let elapsed=start.elapsed().as_millis();let cold=(*APP).built==NATIVE&&n<=32;
             for id in 101..=108{select(h,id);}let warm=(&(*APP).controls).len();
-            for id in 101..=108{select(h,id);}let reuse=(&(*APP).controls).len()==warm&&get(HV_DOWNLOAD)!=0&&get(TOOL_PREP_VHDX)!=0&&get(TOOL_AUTO)!=0&&get(TOOL_ISO_SOURCE)!=0&&get(TOOL_VM_SOURCE)!=0&&get(CAT_GET)!=0&&get(CAT_REMOTE)!=0&&get(CAT_EXPORT)!=0&&get(CAT_BUILD)!=0&&get(CAT_URL)!=0;
+            for id in 101..=108{select(h,id);}let reuse=(&(*APP).controls).len()==warm&&get(HV_DOWNLOAD)!=0&&get(TOOL_PREP_VHDX)!=0&&get(TOOL_AUTO)!=0&&get(TOOL_ISO_SOURCE)!=0&&get(TOOL_VM_SOURCE)!=0&&get(CAT_GET)!=0&&get(CAT_REMOTE)!=0&&get(CAT_EXPORT)!=0&&get(CAT_BUILD)!=0&&get(CAT_RECOVER)!=0&&get(CAT_URL)!=0;
             // Simulate a worker without starting any VM or touching storage.
             let (_tx,rx)=mpsc::channel();(*APP).worker=Some(rx);(*APP).cancel=Some(Arc::new(AtomicBool::new(false)));(*APP).cancel_enabled=true;
             let original=(*APP).selected_hv;set_busy(true);select(h,if original==102{103}else{102});let pinned=(*APP).selected_hv==original;

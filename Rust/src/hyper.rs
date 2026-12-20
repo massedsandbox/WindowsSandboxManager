@@ -57,6 +57,9 @@ fn folder_size_inner(p:&Path)->R<u64>{let mut total=0u64;for e in fs::read_dir(p
 pub fn budget(used:u64,limit:u64)->R<()> {if limit>0&&used>=limit.saturating_sub((limit/10).clamp(GB/4,2*GB)){Err(format!("Host budget reached: {:.2} / {:.2} GiB (not a hard quota)",used as f64/GB as f64,limit as f64/GB as f64))}else{Ok(())}}
 pub fn unique()->String{format!("{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos())}
 fn mode_ok(m:&str)->bool{matches!(m,"win10"|"win11"|"win11-21h2")}
+fn builder_name(s:&str)->bool{s.strip_prefix("WSM-ImageBuilder-").map(safe_token)==Some(true)}
+fn transition_state(n:u64)->bool{matches!(n,32770|32774|32773|32776|32777)}
+fn invalid_state(e:&str)->bool{e.ends_with(": return 32775")||e.ends_with(": return 5")}
 fn safe_token(s:&str)->bool{!s.is_empty()&&s.len()<100&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')}
 pub fn lock()->R<fs::File>{let r=root()?;fs::create_dir_all(&r).map_err(err)?;safe_dir(&r)?;fs::OpenOptions::new().read(true).write(true).create(true).share_mode(0).open(r.join("operations.lock")).map_err(|e|format!("Another Rust VM operation may be in progress: {e}"))}
 // A retry selects a NEW directory. Old disks/configs and even registered
@@ -110,7 +113,9 @@ impl Profile{
  pub fn used(&self)->R<u64>{let n=folder_size(&self.folder)?;if let Some(p)=&self.parent{Ok(n.checked_add(size(p)?).ok_or("Size overflow")?)}else{Ok(n)}}
  pub fn check_parent(&self)->R<()> {if let Some(p)=&self.parent{let m=safe_file(p)?;if m.len()!=self.parent_len||m.last_write_time()!=self.parent_write{return Err("Base VHDX was modified; launch blocked".into());}}Ok(())}
  pub fn save(&self)->R<()> {safe_dir(&self.folder)?;let parent=match &self.parent{Some(p)=>p.to_str().ok_or("Invalid parent path encoding")?,None=>""};if parent.contains(['\n','\r']){return Err("Invalid parent path".into())}let data=format!("WSM-RUST-1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",self.mode,self.id,self.tag,parent,self.parent_len,self.parent_write,self.ready as u8,self.capacity,self.budget,self.fixed as u8,self.snapshot,self.lab as u8,self.maintenance as u8);let tmp=self.folder.join(format!("profile-{}.tmp",unique()));let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(err)?;f.write_all(data.as_bytes()).map_err(err)?;f.sync_all().map_err(err)?;drop(f);let dst=self.folder.join("profile.txt");if dst.exists(){safe_file(&dst)?;}if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&dst).as_ptr(),1|8)}==0{return Err(err(std::io::Error::last_os_error()));}Ok(())}
- pub fn load(mode:&str)->R<Self>{if !mode_ok(mode){return Err("Invalid profile".into())}let folder=profile_folder(mode)?;let path=folder.join("profile.txt");if safe_file(&path)?.len()>16384{return Err("Invalid profile file".into())}let s=fs::read_to_string(path).map_err(err)?;let a:Vec<_>=s.lines().collect();if a.len()!=14||a[0]!="WSM-RUST-1"||a[1]!=mode||!safe_token(a[2])||!safe_token(a[3]){return Err("Profile invalid".into())}fn n(s:&str)->R<u64>{s.parse().map_err(err)}fn b(s:&str)->R<bool>{match s{"0"=>Ok(false),"1"=>Ok(true),_=>Err("Invalid boolean".into())}}Ok(Self{mode:mode.into(),id:a[2].into(),tag:a[3].into(),folder,parent:if a[4].is_empty(){None}else{Some(PathBuf::from(a[4]))},parent_len:n(a[5])?,parent_write:n(a[6])?,ready:b(a[7])?,capacity:n(a[8])?,budget:n(a[9])?,fixed:b(a[10])?,snapshot:a[11].into(),lab:b(a[12])?,maintenance:b(a[13])?})}
+ pub fn load(mode:&str)->R<Self>{if !mode_ok(mode){return Err("Invalid profile".into())}let folder=profile_folder(mode)?;Self::load_at(mode,folder)}
+ pub fn load_builder(mode:&str,path:&Path)->R<Self>{if !mode_ok(mode)||path.file_name().and_then(|n|n.to_str())!=Some("profile.txt"){return Err("Select the original WSM ImageBuilder profile.txt".into())}let folder=path.parent().ok_or("Builder folder missing")?.to_owned();if !folder.file_name().and_then(|n|n.to_str()).map(builder_name).unwrap_or(false){return Err("Not a WSM-ImageBuilder directory".into())}let p=Self::load_at(mode,folder)?;if p.lab||p.parent.is_some()||p.fixed||!p.snapshot.is_empty(){return Err("Not a standalone image builder".into())}Ok(p)}
+ fn load_at(mode:&str,folder:PathBuf)->R<Self>{let path=folder.join("profile.txt");if safe_file(&path)?.len()>16384{return Err("Invalid profile file".into())}let s=fs::read_to_string(path).map_err(err)?;let a:Vec<_>=s.lines().collect();if a.len()!=14||a[0]!="WSM-RUST-1"||a[1]!=mode||!safe_token(a[2])||!safe_token(a[3]){return Err("Profile invalid".into())}fn n(s:&str)->R<u64>{s.parse().map_err(err)}fn b(s:&str)->R<bool>{match s{"0"=>Ok(false),"1"=>Ok(true),_=>Err("Invalid boolean".into())}}Ok(Self{mode:mode.into(),id:a[2].into(),tag:a[3].into(),folder,parent:if a[4].is_empty(){None}else{Some(PathBuf::from(a[4]))},parent_len:n(a[5])?,parent_write:n(a[6])?,ready:b(a[7])?,capacity:n(a[8])?,budget:n(a[9])?,fixed:b(a[10])?,snapshot:a[11].into(),lab:b(a[12])?,maintenance:b(a[13])?})}
 }
 // Read-only SCM diagnostics. The launcher never starts/stops system services
 // or changes feature state, UAC, or WMI access-control settings by itself.
@@ -170,6 +175,7 @@ fn verify_idle_inventory(rows:&[(String,Option<u64>)])->R<()>{
  Ok(())
 }
 pub fn self_test()->bool{
+ if !builder_name("WSM-ImageBuilder-9856-1797782982479994300")||builder_name("WSM-ImageBuilder-..\\bad")||builder_name("win10")||!invalid_state("RequestStateChange: return 32775")||invalid_state("RequestStateChange: return 32769")||!transition_state(32774)||transition_state(2){return false}
  if setup_order("disk".into(),Some("dvd-1".into()),vec!["unexpected".into()])!=vec!["dvd-1","disk"]||setup_order("disk".into(),None,vec!["windows".into()])!=vec!["windows","disk"]{return false}
  if !retry_name("win10","win10-retry-123-456")||retry_name("win10","win10-retry-..\\bad")||retry_name("win10","win11-retry-123")||retry_name("bogus","bogus-retry-123"){return false}
  let host=("Hosting Computer System".to_owned(),None);
@@ -433,6 +439,13 @@ impl Hv{
   for (a,b) in got.iter().zip(refs.iter()){if self.scope.get(a)?.text("InstanceID")?!=self.scope.get(b)?.text("InstanceID")?{return Err("Firmware boot source mismatch".into())}}
   Ok(())
  }
+ fn verify_firmware(&self,vm:&Obj,with_dvd:bool)->R<()>{
+  if !with_dvd{return Err("Unsupported firmware verification mode".into())}
+  let disk=self.boot_source(&self.drive_slot(vm,"Microsoft:Hyper-V:Synthetic Disk Drive","0")?)?;
+  let dvd=self.boot_source(&self.drive_slot(vm,"Microsoft:Hyper-V:Synthetic DVD Drive","1")?)?;
+  let refs=self.settings(vm)?.list("BootSourceOrder")?;
+  if refs.len()!=2||self.scope.get(&refs[0])?.text("InstanceID")?!=dvd.text("InstanceID")?||self.scope.get(&refs[1])?.text("InstanceID")?!=disk.text("InstanceID")?{return Err("Firmware boot order changed".into())}Ok(())
+ }
  // Configure only the exact powered-off VM created/owned by WSM.
  // Use Hyper-V's native security service; never modify host TPM/BitLocker,
  // Secure Boot policy, or Windows Setup requirement checks.
@@ -486,7 +499,8 @@ impl Hv{
   self.dvd(&vm,"1",&setup.source)?;self.dvd(&vm,"2",&setup.helper)?;
   self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])
  }
- fn verify_setup(&self,p:&Profile,setup:&crate::install::Setup)->R<Obj>{
+ fn verify_setup(&self,p:&Profile,setup:&crate::install::Setup)->R<Obj>{self.verify_setup_kvp(p,setup,false)}
+ fn verify_setup_kvp(&self,p:&Profile,setup:&crate::install::Setup,kvp:bool)->R<Obj>{
   if p.ready||p.maintenance||p.parent.is_some()||p.lab||!self.snapshots(p)?.is_empty(){return Err("Setup profile not ready to boot".into())}
   self.basic()?;let vm=self.own(p)?;
   self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])?;
@@ -505,14 +519,17 @@ impl Hv{
    if matched!=1{return Err(format!("DVD slot {slot} not verified"))}
   }
   for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Installer network adapter present".into())}}
-  for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Installer integration not disabled".into())}}
+  for (i,cls) in Self::INTEGRATION.iter().enumerate(){let wanted=if kvp&&i==1{2}else{3};if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=wanted{return Err("Installer integration state not verified".into())}}
   self.secure_guest(p,&vm)?;Ok(vm)
  }
  pub fn boot_setup(&self,p:&Profile,setup:&crate::install::Setup,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
   self.setup_tpm(p,setup.auto.is_some(),report,cancel)?;
   let vm=self.verify_setup(p,setup)?;
-  if vm.num("EnabledState")?!=3{return self.connect(p)}
+  if vm.num("EnabledState")?!=3{if setup.auto.is_some(){return Err("Builder started before KVP was prepared; recover the existing VM instead".into())}return self.connect(p)}
   self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;
+  // Enable KVP before displaying the console, so manual Start cannot race
+  // the integration resource mutation. Never enable it for ordinary/LAB VMs.
+  if setup.auto.is_some(){self.builder_kvp(p,true).map_err(|e|format!("Prepare builder KVP: {e}"))?;}
   if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
   report("Opening VMConnect BEFORE powering on. Focus the VM window; press Space when DVD asks.".into());
   let name=p.name();let mut console=Command::new(sys("vmconnect.exe")?).arg("localhost").arg(&name).spawn().map_err(err)?;
@@ -521,7 +538,7 @@ impl Hv{
   let start=Instant::now();
   while !console_visible(console.id(),&name){
    if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
-   if !self.off(p)?{return Ok(())}
+   if !self.off(p)?{self.verify_setup_kvp(p,setup,setup.auto.is_some())?;return Ok(())}
    if console.try_wait().map_err(err)?.is_some()||start.elapsed()>=Duration::from_secs(15){
     return Err("VMConnect window was not verified; automatic power-on skipped. The VM remains off. Open this VM in Hyper-V Manager and click Start inside its console, then press Space at the DVD prompt.".into())
    }
@@ -532,18 +549,26 @@ impl Hv{
    for _ in 0..5{
     if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
     if !console_visible(console.id(),&name){return Err("VMConnect closed; VM not started automatically".into())}
+    if !self.off(p)?{self.verify_setup_kvp(p,setup,setup.auto.is_some())?;return Ok(())}
     thread::sleep(Duration::from_millis(200));
    }
   }
   if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
   // Revalidate media, isolation, power state and exact DVD-first order after
   // waiting for the console. No automatic keystrokes or security changes.
-  let current=crate::install::read(p)?;let vm=self.verify_setup(p,&current)?;
+  let current=crate::install::read(p)?;let vm=self.verify_setup_kvp(p,&current,setup.auto.is_some())?;
   if vm.num("EnabledState")?!=3{return Ok(())}
-  self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;
+  self.verify_firmware(&vm,true)?;budget(p.used()?,p.budget)?;
   if cancel.load(Ordering::Relaxed)||!console_visible(console.id(),&name){return Err("Setup cancelled or console closed; automatic power-on skipped".into())}
-  if setup.auto.is_some(){self.builder_kvp(p,true)?;}
-  self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(2))])?;
+  let vm=self.verify_setup_kvp(p,&current,setup.auto.is_some())?;
+  if vm.num("EnabledState")?!=3{return Ok(())}
+  if let Err(e)=self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(2))]){
+   // A manual Start racing this request is harmless only after confirming
+   // the owned VM has actually started and retains its exact isolation.
+   let now=self.verify_setup_kvp(p,&current,setup.auto.is_some())?;
+   if !invalid_state(&e)||!matches!(now.num("EnabledState")?,2|32770){return Err(format!("Builder start: {e}"))}
+   return Ok(())
+  }
   if setup.auto.is_some(){
    // First boot only: type Space into this VM's synthetic keyboard, never
    // send keyboard events to the host desktop or other VMs.
@@ -559,16 +584,65 @@ impl Hv{
  }
  // KVP can only be toggled for an off, application-owned builder VM.
  fn builder_kvp(&self,p:&Profile,enabled:bool)->R<()>{
-  let vm=self.require_off(p)?;
   if !crate::install::auto_pending(p)||p.lab||p.parent.is_some()||!p.snapshot.is_empty(){return Err("Not an isolated image-builder VM".into())}
-  if enabled{
-   if p.ready||p.maintenance||!self.snapshots(p)?.is_empty(){return Err("Builder must be new and unready".into())}
-   let setup=crate::install::read(p)?;self.verify_setup(p,&setup)?;
+  let cls="Msvm_KvpExchangeComponentSettingData";let wanted=if enabled{2}else{3};
+  for attempt in 0..8{
+   let vm=self.require_off(p)?;
+   let r=one(self.resources(&vm,cls)?,cls)?;
+   if enabled{
+    if p.ready||p.maintenance||!self.snapshots(p)?.is_empty(){return Err("Builder must be new and unready".into())}
+    let setup=crate::install::read(p)?;self.verify_setup_kvp(p,&setup,r.num("EnabledState")?==2)?;
+   }
+   if r.num("EnabledState")?==wanted{return Ok(())}
+   r.set("EnabledState",Val::int(wanted as i32))?;
+   match self.modify(&[&r]){
+    Ok(())=>{},
+    Err(e) if invalid_state(&e)&&attempt<7=>{thread::sleep(Duration::from_millis(350));continue},
+    Err(e)=>return Err(format!("Builder KVP (wanted {wanted}): {e}")),
+   }
+   let vm=self.require_off(p)?;
+   if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?==wanted{return Ok(())}
+   thread::sleep(Duration::from_millis(350));
   }
-  let cls="Msvm_KvpExchangeComponentSettingData";let r=one(self.resources(&vm,cls)?,cls)?;
-  let wanted=if enabled{2}else{3};
-  if r.num("EnabledState")?!=wanted{r.set("EnabledState",Val::int(wanted as i32))?;self.modify(&[&r])?;}
-  if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=wanted{return Err("Builder KVP state not verified".into())}Ok(())
+  Err("Builder KVP state not verified; VM/files preserved".into())
+ }
+ pub fn resume_image_builder(&self,p:&mut Profile,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
+  let setup=crate::install::read(p)?;
+  if setup.auto.is_none(){return Err("Missing builder token".into())}
+  self.verify_setup_kvp(p,&setup,true)?;
+  self.wait_image_builder(p,report,cancel)
+ }
+ // Manual recovery does not attest to guest Sysprep, encryption, or edition.
+ // The selected builder identity, exact storage, stopped VM and isolated
+ // configuration are still verified. No guest boot, host mount or deletion.
+ pub fn recover_builder_disk(&self,p:&mut Profile)->R<PathBuf>{
+  if !p.folder.file_name().and_then(|n|n.to_str()).map(builder_name).unwrap_or(false)||p.lab||p.parent.is_some()||p.fixed||!p.snapshot.is_empty(){return Err("Invalid temporary builder".into())}
+  if !crate::install::auto_pending(p)&&!p.ready{return Err("No image-builder marker".into())}
+  let disk=p.disk();let vm=self.require_off(p)?;
+  if !self.snapshots(p)?.is_empty(){return Err("Recovery blocked by checkpoints".into())}
+  for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Recovery blocked: network adapter present".into())}}
+  let cls=Self::INTEGRATION[0];
+  if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Recovery blocked: guest services enabled".into())}
+  let mut attached=false;
+  for r in self.resources(&vm,"Msvm_StorageAllocationSettingData")?{
+   let files=r.list("HostResource")?;let files:Vec<_>=files.iter().filter(|s|!s.trim().is_empty()).collect();
+   if files.is_empty(){continue}
+   if attached||files.len()!=1||r.text("ResourceSubType")?!="Microsoft:Hyper-V:Virtual Hard Disk"||!same(Path::new(files[0]),&disk){return Err("Remove both installer DVDs from this stopped VM; unexpected storage blocks recovery".into())}
+   attached=true;
+  }
+  let xml=self.disk_info(&disk)?;
+  if field(&xml,"Format")?!="3"||field(&xml,"Type")?!="3"||!field(&xml,"ParentPath")?.is_empty()||self.capacity(&disk)?!=p.capacity{return Err("Recovery requires the exact standalone dynamic builder VHDX".into())}
+  if attached{self.verify_storage(&vm,&disk,&[])?;}
+  let mut count=0;for r in self.scope.query("SELECT * FROM Msvm_StorageAllocationSettingData")?{if r.list("HostResource")?.iter().any(|v|same(Path::new(v),&disk)){count+=1}}
+  if count!=usize::from(attached){return Err("Recovery disk is attached elsewhere".into())}
+  if crate::install::auto_pending(p){self.builder_kvp(p,false)?;}else if one(self.resources(&vm,Self::INTEGRATION[1])?,Self::INTEGRATION[1])?.num("EnabledState")?!=3{return Err("KVP still enabled".into())}
+  p.maintenance=true;p.save()?;
+  if attached{
+   let vm=self.require_off(p)?;self.verify_storage(&vm,&disk,&[])?;
+   let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;
+   self.remove(vec![r])?;
+  }
+  self.require_off(p)?;self.standalone(&disk)?;Ok(disk)
  }
  pub fn abort_image_builder(&self,p:&Profile)->R<()>{
   if !crate::install::auto_pending(p){return Err("Not a builder profile".into())}
@@ -671,7 +745,22 @@ impl Hv{
  pub fn connect(&self,p:&Profile)->R<()>{self.basic()?;self.identity(p)?;Command::new(sys("vmconnect.exe")?).arg("localhost").arg(p.name()).spawn().map_err(err)?;Ok(())}
  pub fn stop(&self,p:&Profile,emergency:bool)->R<()>{
   let vm=self.identity(p)?;if vm.num("EnabledState")?==3{return Ok(())}
-  if emergency{self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(3))])?;for _ in 0..40{if self.off(p)?{return Ok(())}thread::sleep(Duration::from_millis(250));}return Err("Emergency off not confirmed".into())}
+  if emergency{
+   let start=Instant::now();let mut requested=false;
+   loop{
+    let vm=self.identity(p)?;let state=vm.num("EnabledState")?;
+    if state==3{return Ok(())}
+    if start.elapsed()>=Duration::from_secs(60){return Err(format!("Emergency off not confirmed (state {state}); VM/files preserved"))}
+    if !requested&&!transition_state(state){
+     match self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(3))]){
+      Ok(_)=>requested=true,
+      Err(e) if invalid_state(&e)=>{},
+      Err(e)=>return Err(e),
+     }
+    }
+    thread::sleep(Duration::from_millis(250));
+   }
+  }
   let c=one(vm.related("Msvm_ShutdownComponent")?,"guest shutdown service")?;self.scope.method(&c,"InitiateShutdown",vec![("Force",Val::bool(false)),("Reason",Val::string("Windows Sandbox Manager Rust")?)])?;Ok(())
  }
  pub fn compact(&self,p:&mut Profile,cleanup:bool)->R<()>{
