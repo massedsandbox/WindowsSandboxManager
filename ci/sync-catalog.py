@@ -40,7 +40,7 @@ def main():
         data = ("\n".join(fields) + "\n").encode("utf-8")
         path = ROOT / "docs/catalog" / (e["id"] + ".txt")
         if args.check:
-            if not path.is_file() or path.read_bytes() != data:
+            if not path.is_file() or path.read_text(encoding="utf-8") != data.decode("utf-8"):
                 raise ValueError(f"Stale manifest: {path}")
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
