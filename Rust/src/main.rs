@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.5 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.6 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -178,7 +178,7 @@ mod win {
     unsafe fn chrome(h:H){let (_,side,_,accent)=palette((*APP).winter);let margins=[0;4];DwmExtendFrameIntoClientArea(h,&margins);for (a,v) in [(38,1),(20,1),(34,accent),(35,side),(36,rgb(235,248,248))]{DwmSetWindowAttribute(h,a,&v,4);}}
     unsafe fn copy_clip(h:H,s:&str)->io::Result<()>{let w=wide(s);let mem=GlobalAlloc(2,w.len()*2);if mem==0{return Err(io::Error::last_os_error())}let p=GlobalLock(mem);if p.is_null(){GlobalFree(mem);return Err(io::Error::last_os_error())}ptr::copy_nonoverlapping(w.as_ptr(),p.cast::<u16>(),w.len());GlobalUnlock(mem);if OpenClipboard(h)==0{GlobalFree(mem);return Err(io::Error::last_os_error())}let ok=EmptyClipboard()!=0&&SetClipboardData(13,mem)!=0;CloseClipboard();if !ok{GlobalFree(mem);return Err(io::Error::last_os_error())}Ok(())}
     struct Control {h:H,id:usize,group:u8,x:i32,y:i32,w:i32,height:i32}
-    enum WorkerEvent{Progress(String),Pick(Vec<media::Choice>,SyncSender<Option<u32>>),Switches(Vec<String>),CancelEnabled(bool),Done(Result<String,String>,usize),Monitor(Result<(bool,String),String>)}
+    enum WorkerEvent{Progress(String),Pick(Vec<media::Choice>,SyncSender<Option<u32>>),Switches(Vec<String>),CancelEnabled(bool),ConfirmBasic(SyncSender<bool>),Done(Result<String,String>,usize),Monitor(Result<(bool,String),String>)}
     struct Request{mode:String,ram:u64,cpu:u64,capacity:u64,budget:u64,net:bool,switch:String,reset:bool,fixed:bool,path:Option<PathBuf>,cam:bool,mic:bool,files:bool,url:String,hash:String}
     struct App {
         hwnd:H, instance:H, controls:Vec<Control>, tab:usize, selected_hv:usize, last_system:usize, built:u8, remember_window:bool, remember_system:bool,
@@ -552,7 +552,7 @@ mod win {
         if id==CLEAN_BASE{message(h,tr("Очистка компонентов выполняется только внутри доверенной гостевой Windows. После выключения VM используйте «Сжать VHDX».","Очищення компонентів виконується лише у довіреній гостьовій Windows. Після вимкнення VM використайте «Стиснути VHDX».","Run component cleanup inside the trusted guest. Shut the VM down, then use Compact VHDX."));return Ok(())}
         // Only explicitly requested Hyper-V operations ask for administrator
         // privileges. Normal Sandbox, guest observers, and ordinary UI remain
-        // unelevated; no service or global security policy is changed.
+        // unelevated; only the separately confirmed Basic Session change can alter host policy.
         if !matches!(id,DBI_SCAN|DBI_BUILD|TOOL_VHDX|TOOL_WIM|TOOL_ESD|HV_CHECK)&&!hyper::elevated_admin(){
             let q=tr("Для управления Hyper-V нужны права администратора. Открыть отдельное окно от администратора? После подтверждения UAC повторите нужную операцию в новом окне. Текущее окно и ваши данные не будут закрыты.","Для керування Hyper-V потрібні права адміністратора. Відкрити окреме вікно від адміністратора? Після підтвердження UAC повторіть дію в новому вікні. Поточне вікно та дані не буде закрито.","Hyper-V management requires administrator privileges. Open a separate elevated window? After the UAC prompt, repeat the operation in the new window. The existing window and its data will stay open.");
             if MessageBoxW(h,wide(q).as_ptr(),wide("Hyper-V").as_ptr(),0x124)==6{
@@ -585,6 +585,20 @@ mod win {
                     return Ok(format!("Verified image downloaded. Use a bootable ISO for installation; VHDX files can be imported, WIM files can be analyzed in Dynamic Base Lab.\n{}",path.display()))
                 }
                 let hv=hv.ok_or("Hyper-V initialization was not completed")?;
+                // The earlier error was a host policy prerequisite, not a
+                // missing VM. Ask on the UI thread; perform WMI only in worker.
+                if matches!(id,HV_GET|HV_MEDIA|TOOL_PREP_VHDX|GO_BACKEND|GO_LAB){
+                    if matches!(id,GO_BACKEND|GO_LAB){let _=Profile::load(&req.mode)?;}
+                    if hv.enhanced_allowed()?{
+                        let (sx,rx)=mpsc::sync_channel(1);
+                        tx.send(WorkerEvent::ConfirmBasic(sx)).map_err(hyper::err)?;
+                        let approved=rx.recv().map_err(hyper::err)?;
+                        if !approved||cancel.load(Ordering::Relaxed){return Ok("Operation cancelled. Hyper-V policy not changed.".into())}
+                        progress("Applying confirmed Basic Session policy and rechecking…".into());
+                        hv.disable_enhanced_idle()?;
+                    }
+                    hv.basic()?;
+                }
                 if id==TOOL_PREP_VHDX{
                     hv.basic()?; // fail before downloading if host isolation prerequisites are unmet
                     let base=hyper::root()?.parent().ok_or("Data path")?.join("Downloads");fs::create_dir_all(&base).map_err(hyper::err)?;hyper::safe_dir(&base)?;
@@ -671,6 +685,14 @@ mod win {
             WorkerEvent::Pick(items,tx)=>{let selection=ask_choice(h,items);let _=tx.send(selection);},
             WorkerEvent::Switches(items)=>{if items.is_empty(){message(h,"No virtual switches found. Disable networking or create a switch in Hyper-V Manager.");}else{for (i,s) in items.iter().enumerate(){match MessageBoxW(h,wide(&format!("{} / {}\n{s}\nUse this switch?",i+1,items.len())).as_ptr(),wide("Hyper-V switch").as_ptr(),0x123){6=>{text(HV_SWITCH,s);break},7=>continue,_=>break}}}},
             WorkerEvent::CancelEnabled(v)=>{(*APP).cancel_enabled=v;render_operation();},
+            WorkerEvent::ConfirmBasic(tx)=>{
+                let yes=!(*APP).cancel.as_ref().map(|c|c.load(Ordering::Relaxed)).unwrap_or(false)&&MessageBoxW(h,wide(tr(
+                    "На хосте включён расширенный сеанс Hyper-V, даже если виртуальных машин нет. Для защиты дисков, камеры, микрофона и буфера обмена требуется обычный сеанс.\n\nОтключить «Разрешить расширенный сеанс» в глобальной политике Hyper-V? Это действует на ВСЕ VM этого компьютера. Лаунчер проверит, что они выключены; другие настройки не изменятся. Позже можно включить режим вручную в диспетчере Hyper-V.\n\nДа — отключить и продолжить; Нет — отменить операцию.",
+                    "На хості ввімкнено розширений сеанс Hyper-V, навіть якщо VM немає. Для захисту дисків, камери, мікрофона та буфера обміну потрібен звичайний сеанс.\n\nВимкнути дозвіл розширеного сеансу в глобальній політиці Hyper-V? Це діє на ВСІ VM комп’ютера. Лаунчер перевірить, що вони вимкнені; інші налаштування не зміняться. Режим можна ввімкнути вручну пізніше.\n\nТак — вимкнути й продовжити; Ні — скасувати.",
+                    "Enhanced Session is enabled on the host even when no VM exists. Basic Session prevents local-device redirection.\n\nDisable Allow enhanced session mode in the HOST-WIDE Hyper-V policy? This affects ALL VMs on this computer. WSM will verify that they are off and leave other settings unchanged. You can re-enable it later in Hyper-V Manager.\n\nYes — disable and continue; No — cancel."
+                )).as_ptr(),wide("Hyper-V • Basic Session").as_ptr(),0x134)==6;
+                let _=tx.send(yes);
+            },
             WorkerEvent::Done(res,origin)=>{(*APP).worker=None;(*APP).cancel=None;(*APP).cancel_enabled=false;KillTimer(h,5);set_busy(false);
                 
                 match res{Ok(s)=>{if !s.is_empty(){operation_status(s.clone());if matches!(origin,DBI_SCAN|DBI_BUILD|TOOL_VHDX|HV_CHECK|HV_GET|HV_MEDIA|TOOL_PREP_VHDX){message(h,&s);}}},Err(e)=>{(*APP).last_error=e.clone();operation_status(tr("Операция не завершена. Подробности — в настройках → диагностика.","Операцію не завершено. Подробиці — в налаштуваннях → діагностика.","Operation incomplete. See Settings → Copy diagnostics.").to_owned());message(h,&e);}}
@@ -693,6 +715,7 @@ mod win {
                     }
                     active=true;
                     if p.lab{if let Err(e)=hv.verify_lab(&p){hv.stop(&p,true)?;return Ok((true,format!("LAB isolation check failed; emergency power off confirmed: {e}")))}}
+                    if install::pending(&p){if let Err(e)=hv.basic(){hv.stop(&p,true)?;return Ok((true,format!("Installation VM stopped: Basic Session policy no longer verified. {e}")))}}
                     if install::pending(&p)&&hyper::free(&p.folder,2*GB).is_err(){hv.stop(&p,true)?;return Ok((true,"Installation VM stopped: low host free space. Incomplete files preserved.".into()))}
                     if p.budget!=0{match p.used().and_then(|used|hyper::budget(used,p.budget)){Err(e)=>{hv.stop(&p,p.lab||install::pending(&p))?;return Ok((true,format!("Host budget/visibility threshold: shutdown requested for {}: {e}",p.mode)))},Ok(())=>{}}}
                 }
@@ -713,7 +736,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.5 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.6 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -1070,7 +1093,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.join(mode((*APP).selected_hv));hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.5\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.6\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
@@ -1111,7 +1134,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.5 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.6 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());

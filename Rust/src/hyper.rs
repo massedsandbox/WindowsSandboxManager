@@ -104,7 +104,22 @@ pub fn diagnostics()->String{
  }
  out.push_str("\nNo host settings changed. VM boot and guest installation are not tested by this report.");out
 }
+fn verify_idle_inventory(rows:&[(String,Option<u64>)])->R<()>{
+ let mut hosts=0;
+ for (caption,state) in rows{
+  match caption.as_str(){
+   "Hosting Computer System"=>hosts+=1,
+   "Virtual Machine"=>if *state!=Some(3){return Err("Power off all Hyper-V VMs (and close Windows Sandbox if running) before changing the host Enhanced Session policy. No policy change attempted.".into())},
+   _=>return Err("Unknown Hyper-V system type; no policy change attempted".into()),
+  }
+ }
+ if hosts!=1{return Err("Cannot verify a single Hyper-V host; no policy change attempted".into())}
+ Ok(())
+}
 pub fn self_test()->bool{
+ let host=("Hosting Computer System".to_owned(),None);
+ let vm=|s|("Virtual Machine".to_owned(),s);
+ if verify_idle_inventory(&[host.clone()]).is_err()||verify_idle_inventory(&[host.clone(),vm(Some(3))]).is_err()||verify_idle_inventory(&[host.clone(),vm(Some(2))]).is_ok()||verify_idle_inventory(&[host.clone(),vm(None)]).is_ok()||verify_idle_inventory(&[]).is_ok()||verify_idle_inventory(&[host.clone(),host.clone()]).is_ok()||verify_idle_inventory(&[host,("Unexpected".to_owned(),None)]).is_ok(){return false}
  service_hint(false,Ok(4)).contains("administrator")&&service_hint(true,Err(1060)).contains("not installed")&&service_hint(true,Ok(1)).contains("stopped")&&service_hint(true,Ok(2)).contains("starting")&&service_hint(true,Ok(4)).contains("WMI provider")
 }
 pub struct Hv{pub scope:Scope,svc:Obj}
@@ -209,7 +224,31 @@ impl Hv{
   if !self.snapshots(p)?.is_empty()||!same(&self.active_disk(p)?,&p.disk()){return Err("Restoration not verified; start blocked".into())}p.snapshot.clear();p.lab=false;p.save()
  }
  pub fn active_disk(&self,p:&Profile)->R<PathBuf>{let vm=self.require_off(p)?;let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;let files=r.list("HostResource")?;if files.len()!=1{return Err("Ambiguous disk allocation".into())}let path=PathBuf::from(&files[0]);safe_file(&path)?;if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||!matches!(path.extension().and_then(|s|s.to_str()),Some("vhdx"|"avhdx")){return Err("Disk outside owned folder".into())}Ok(path)}
- pub fn basic(&self)->R<()>{let v=self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?;if v.boolean("EnhancedSessionModeEnabled")?{return Err("Disable Allow enhanced session mode in Hyper-V Settings > Enhanced Session Mode Policy (host), then retry. WSM never changes global policy.".into())}Ok(())}
+ pub fn enhanced_allowed(&self)->R<bool>{self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?.boolean("EnhancedSessionModeEnabled")}
+ pub fn basic(&self)->R<()>{
+  if self.enhanced_allowed()?{return Err("Enhanced Session is enabled on the host. Basic Session is required to prevent local-device redirection. Turn it off in Hyper-V Settings > Enhanced Session Mode Policy, or approve WSM's one-time confirmation when starting an operation.".into())}Ok(())
+ }
+ // Only called after explicit, default-No consent. This is a HOST-WIDE policy,
+ // never a per-VM switch. Do not alter any other setting or running VM.
+ pub fn disable_enhanced_idle(&self)->R<()>{
+  if !elevated_admin(){return Err("Administrator rights required for the confirmed Hyper-V policy change".into())}
+  if !self.enhanced_allowed()?{return Ok(())}
+  // Msvm_ComputerSystem enumerates both the physical host and VMs. Verify
+  // the documented captions; any unknown state is a reason to stop.
+  let mut rows=Vec::new();
+  for vm in self.scope.query("SELECT * FROM Msvm_ComputerSystem")?{
+   let caption=vm.text("Caption")?;
+   let state=if caption=="Virtual Machine"{Some(vm.num("EnabledState")?)}else{None};
+   rows.push((caption,state));
+  }
+  verify_idle_inventory(&rows)?;
+  let setting=self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?;
+  if !setting.boolean("EnhancedSessionModeEnabled")?{return Ok(())}
+  setting.set("EnhancedSessionModeEnabled",Val::bool(false))?;
+  self.scope.method(&self.svc,"ModifyServiceSettings",vec![("SettingData",Val::string(&setting.xml()?)?)])
+   .map_err(|e|format!("Could not apply the confirmed Basic Session policy: {e}. In Hyper-V Manager, open Hyper-V Settings > Enhanced Session Mode Policy, uncheck Allow enhanced session mode, then try again."))?;
+  self.basic() // re-read actual policy, fail closed if not applied
+ }
  // Only an owned file-backed disk and the exact expected read-only DVD
  // images are allowed. No pass-through disks, writable host shares, or
  // external devices are configured by this launcher.
@@ -363,7 +402,7 @@ impl Hv{
   }
   budget(p.used()?,p.budget)?;self.scope.method(&self.identity(p)?,"RequestStateChange",vec![("RequestedState",Val::int(2))])?;self.connect(p)
  }
- pub fn connect(&self,p:&Profile)->R<()>{if p.lab{self.basic()?;}self.identity(p)?;Command::new(sys("vmconnect.exe")?).arg("localhost").arg(p.name()).spawn().map_err(err)?;Ok(())}
+ pub fn connect(&self,p:&Profile)->R<()>{self.basic()?;self.identity(p)?;Command::new(sys("vmconnect.exe")?).arg("localhost").arg(p.name()).spawn().map_err(err)?;Ok(())}
  pub fn stop(&self,p:&Profile,emergency:bool)->R<()>{
   let vm=self.identity(p)?;if vm.num("EnabledState")?==3{return Ok(())}
   if emergency{self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(3))])?;for _ in 0..40{if self.off(p)?{return Ok(())}thread::sleep(Duration::from_millis(250));}return Err("Emergency off not confirmed".into())}

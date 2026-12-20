@@ -1,9 +1,9 @@
-Windows Sandbox Manager 3.3.0-rc.5 Rust — standalone Win32 application
+Windows Sandbox Manager 3.3.0-rc.6 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 Hyper-V operations request explicit UAC elevation only when required. The normal
 Sandbox path does not require Hyper-V management WMI or elevate the launcher.
 VMMS diagnostics are read-only; no Windows feature, service or UAC settings are
-modified automatically. Full Hyper-V must be enabled and VMMS running.
+modified automatically; only an explicit confirmation can disable the host-wide Enhanced Session policy. Full Hyper-V must be enabled and VMMS running.
 Original Sandbox uses the host Windows version. Hyper-V profiles use a separate
 store in LOCALAPPDATA\WindowsSandboxManagerRust\VMs. C# profiles are untouched.
 For Windows 11 enable virtual TPM in Hyper-V Manager if required.
@@ -61,3 +61,5 @@ RC3: per-button hover transitions and guaranteed final repaint after quick mouse
 RC4: window background clips child controls; navigation animation invalidates only the previous and current sidebar accent rectangles. Tab visibility and child layout repaints are queued without synchronous per-window redraws. Regression smoke test checks the actual Win32 update region and child visibility. Other VM features unchanged.
 
 RC5: Download & install automatically is accessible from the VM and Tools tabs without entering a URL or hash. Microsoft Evaluation English ISO, preflight Hyper-V and deployment reserve before creating any profile, bounded HTTPS transfer (Microsoft hosts only), optical image signature and existing pinned historical digests checked; current Windows 11 follows Microsoft's evaluation link, records SHA-256 but has no independent pinned digest. Download failures leave no VM profile; cancel removes partial download. Installation uses read-only DVD media and a new VHDX inside Hyper-V, with no host mounting or redirection. Setup/OOBE, DVD boot prompt, TPM and edition selection may need guest/user interaction. No Hyper-V live installation tested; historical links may be unavailable. Existing profile and C# unchanged.
+
+RC6: Enhanced Session host policy is checked before install/start. If enabled, WSM offers an explicit default-No confirmation to disable the HOST-WIDE setting using Hyper-V WMI. It first verifies the VM inventory and requires all VMs off; declines, errors, or unverified state block the operation without bypass. Re-read policy before launch/connect and during installation monitoring. This is not a per-VM setting; re-enable manually in Hyper-V Manager if needed. No other host settings changed, no host disk mounting. No live WMI policy change tested by CI.
