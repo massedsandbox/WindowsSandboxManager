@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.4 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.4.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50616344264 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.4.exe
+          echo '77b20af026a4bb7256a2f096d09e3a43ce795eda462f05b63980b48934fd0cc6  WindowsSandboxManager_Rust_v3.3.0-rc.4.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.4 WindowsSandboxManager_Rust_v3.3.0-rc.4.exe --target 842789e80b6750e9a8bf59c313ce536624992b5d --title "Windows Sandbox Manager — Rust 3.3.0-rc.4" --prerelease --notes "Fix blank content and disappearing controls during tab animation: main window clips child controls, and the tab accent invalidates only its old and new narrow sidebar rectangles. Avoid synchronous per-control repaint during layout; hide old tab controls before revealing new ones. Animation and hover remain enabled. Windows CI build, self-tests and Win32 update-region smoke test passed (127 ms cold UI; child visible and unaffected during simulated marker frame). Actual visual behavior on the user's PC still needs confirmation. VM features, host-disk protection and C# edition unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.4" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
