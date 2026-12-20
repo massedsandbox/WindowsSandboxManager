@@ -7,16 +7,16 @@
 A lightweight Windows launcher for the built-in Windows Sandbox and independent Hyper-V virtual machines.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white)
-![Rust 3.2.0](https://img.shields.io/badge/Rust-3.2.0-orange?style=flat-square&logo=rust&logoColor=white)
+![Rust 3.3.0-rc.1](https://img.shields.io/badge/Rust-3.3.0--rc.1-orange?style=flat-square&logo=rust&logoColor=white)
 ![C%23 2.18](https://img.shields.io/badge/C%23-2.18-512BD4?style=flat-square&logo=dotnet&logoColor=white)
 ![Build](https://github.com/massedsandbox/WindowsSandboxManager/actions/workflows/build.yml/badge.svg)
 
-[![Download Rust](https://img.shields.io/badge/Download-Rust%203.2.0%20%7C%201.33%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.2.0/WindowsSandboxManager_Rust_v3.2.0.exe)
+[![Download Rust](https://img.shields.io/badge/Download-Rust%203.3.0--rc.1%20%7C%201.34%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.1/WindowsSandboxManager_Rust_v3.3.0-rc.1.exe)
 [![Download CSharp](https://img.shields.io/badge/Download-C%23%202.18%20%7C%20448%20KiB-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)
 
 [Features](#features) • [Quick start](#quick-start) • [Malware-lab](#malware-lab) • [Build from source](#build-from-source) • [Русский](#русский)
 
-[Rust 3.2.0 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.2.0) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
+[Rust 3.3.0-rc.1 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.3.0-rc.1) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
 
 </div>
 
@@ -24,16 +24,16 @@ A lightweight Windows launcher for the built-in Windows Sandbox and independent 
 
 ## Choose your edition
 
-| | 🦀 Rust 3.2.0 | 💜 C# 2.18 |
+| | 🦀 Rust 3.3.0-rc.1 | 💜 C# 2.18 |
 |:---|:---|:---|
-| Executable | 1.33 MiB | 448 KiB |
+| Executable | 1.34 MiB | 448 KiB |
 | Interface | Native Win32 | .NET WinForms |
 | Independent executable | ✅ | ✅ |
 | PowerShell dependency | None | None |
 | Additional Rust compiler or SDK to run | Not required | Not required |
-| Status | Recommended preview | Alternative edition |
+| Status | Release candidate | Alternative edition |
 
-Rust 3.2.0 initialized its main window in **84 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
+Rust 3.3.0-rc.1 initialized its main window in **96 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
 
 ## Features
 
@@ -54,7 +54,7 @@ The Hyper-V profiles require compatible, legitimately obtained Windows media. Th
 - Network toggle and virtual switch selection for Hyper-V.
 - Original Sandbox camera, microphone and clipboard / file redirection controls. Rust Hyper-V uses Basic Session without these redirections; C# retains its original behavior.
 - Custom wallpaper and C: volume label for the original Sandbox.
-- Emergency power-off for managed Hyper-V VMs.
+- Emergency power-off for managed Hyper-V VMs, a permanent preparation cancellation indicator, and explicit Stop VM setup after boot. The target profile is pinned during operations.
 
 ### 💿 Windows image tools
 
@@ -75,6 +75,7 @@ The Hyper-V profiles require compatible, legitimately obtained Windows media. Th
 - Liquid Glass-inspired styling with supported Windows DWM effects (not physical glass refraction).
 - Russian, Ukrainian and English language choices; some diagnostics remain English.
 - Full-screen mode (F11), and optional window / profile preferences.
+- Read-only Hyper-V readiness report, selected VM folder shortcut, and copy last operation/error from Settings.
 
 ## Malware LAB
 
@@ -98,7 +99,7 @@ A defensive monitoring and isolation workspace for Windows guests.
 1. Download one **EXE** using the buttons above; no separate backend folder is needed.
 2. Make sure your Windows edition supports the required Windows Sandbox or Hyper-V feature, with hardware virtualization enabled.
 3. Choose a profile, configure resources and launch. The original Sandbox uses the host's Windows version.
-4. For a separate Rust Windows profile, choose Auto-install ISO or Install from ISO. The new isolated VM boots Windows Setup without mounting any guest disk on the host. Press the DVD boot key if prompted, complete edition and account setup where required, check `winver`, shut down, then mark setup complete to eject both installer DVDs. Cancel during preparation or use Emergency power off for the selected installer VM. Incomplete files are preserved.
+4. For a separate Rust Windows profile, choose Auto-install ISO or Install from ISO. The new isolated VM boots Windows Setup without mounting any guest disk on the host. Press the DVD boot key if prompted, complete edition and account setup where required, check `winver`, shut down, then mark setup complete to eject both installer DVDs. Use Cancel preparation during preparation or Stop VM setup (explicit emergency power-off) after guest Setup starts. Incomplete files are preserved.
 5. Use Basic Session (disable Allow enhanced session mode in Hyper-V Manager settings yourself; WSM does not change global policy). Run Hyper-V management operations as administrator when required. Windows 11 may require enabling virtual TPM for that VM in Hyper-V Manager, then pressing Start VM. No security or licensing bypass.
 
 Image download availability and licensing vary. Windows Sandbox Manager does not ship Windows ISO files, activation keys or licenses.
@@ -108,7 +109,7 @@ Image download availability and licensing vary. Windows Sandbox Manager does not
 
 ## Build from source
 
-The host implementations live independently in this repository. Rust 3.2.0 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
+The host implementations live independently in this repository. Rust 3.3.0-rc.1 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
 
 | Path | Purpose |
 |---|---|
@@ -127,7 +128,7 @@ ci\build-rust.cmd
 ci\build-csharp.cmd
 ```
 
-The Rust build uses native Windows APIs, WMI COM, WinHTTP and DISM for WIM research. The CI verifies the executable format, configuration, image parsing, compression/hashing, WMI and lazy tab creation. Native directory-change, TSV and Windows audit XML parsing tests pass. Embedded-observer SHA-256 and staging tests, unattended XML and helper ISO layout tests, VMMS diagnostic mapping tests, native directory-change and audit parsing tests pass. Generated answer-file and ISO layout self-tests pass. Full real-host Hyper-V setup, virtual DVD discovery, firmware boot and VHDX creation still need validation. Actual Sandbox guest observer launch, native audit setup and Hyper-V runtime tests are still pending. See [Rust runtime notes](ci/RUN_RUST.txt).
+The Rust build uses native Windows APIs, WMI COM, WinHTTP and DISM for WIM research. The CI verifies the executable format, configuration, image parsing, compression/hashing, WMI and lazy tab creation, cancellation flags and profile target pinning. Native directory-change, TSV and Windows audit XML parsing tests pass. Embedded-observer SHA-256 and staging tests, unattended XML and helper ISO layout tests, VMMS diagnostic mapping tests, native directory-change and audit parsing tests pass. Generated answer-file and ISO layout self-tests pass. Full real-host Hyper-V setup, virtual DVD discovery, firmware boot and VHDX creation still need validation. Actual Sandbox guest observer launch, native audit setup and Hyper-V runtime tests are still pending. See [Rust runtime notes](ci/RUN_RUST.txt).
 
 ## Русский
 
@@ -138,8 +139,9 @@ The Rust build uses native Windows APIs, WMI COM, WinHTTP and DISM for WIM resea
 - Импорт VHDX, загрузка образов и сжатие дисков. В госте может требоваться выбор редакции и первичная настройка; после выключения подтвердите готовность и извлечение DVD.
 - Malware LAB с журналами событий, аварийным отключением и настраиваемыми порогами.
 - Анимации, темы, снег, Liquid Glass, переключение языков и полноэкранный режим.
+- Индикатор операций, отмена подготовки, остановка установки VM, диагностика Hyper-V, папка профиля и копирование ошибок.
 
-**[Скачать Rust 3.2.0](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.2.0/WindowsSandboxManager_Rust_v3.2.0.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
+**[Скачать Rust 3.3.0-rc.1](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.1/WindowsSandboxManager_Rust_v3.3.0-rc.1.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
 
 Rust — быстрый самостоятельный лаунчер, C# — альтернативная версия. В Rust встроен неизменённый наблюдатель C# 2.18 для запуска только внутри Sandbox; Smart App Control не отключается. Для наблюдения нажмите «Начать наблюдение» в госте. Логи остаются в госте, общей папки для записи нет. Релиз предварительный; полный запуск новой установки в Hyper-V ещё не проверен. Basic Session обязательна, для Windows 11 может потребоваться включить TPM в Hyper-V Manager. Отмена подготовки не удаляет старые данные. Malware LAB не гарантирует абсолютную изоляцию. Dynamic Base Lab не заменяет загрузочный VHDX.
 
