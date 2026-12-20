@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.2 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.2.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50558416852 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.2.exe
+          echo 'd84f77c66e8e4fb68d439937a2bf9303997384620530ea338ab20777f10d28b9  WindowsSandboxManager_Rust_v3.3.0-rc.2.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.2 WindowsSandboxManager_Rust_v3.3.0-rc.2.exe --target 2be2fb22d81caf06a149363045066392a2790fe5 --title "Windows Sandbox Manager — Rust 3.3.0-rc.2" --prerelease --notes "Ready-made VHDX download and preparation: choose Windows profile, enter a trusted direct HTTPS URL and publisher SHA-256, then download and prepare a standalone Gen 2 x64 VM without ISO. No bundled unofficial Windows images or built-in verified ready-VHDX URLs. Validates size, disk reserve, VHDX signature, SHA-256 and Hyper-V metadata; rejects cross-host redirects and differing hashes; cancellable hash verification. Moves the verified downloaded disk into the new profile without a second multi-GiB copy, never mounts guest drives on the host. VM remains off; first boot before marking ready is isolated from network and selected integration. Verify Windows build, edition and licensing inside the guest. Existing profiles not overwritten; incomplete files preserved. Windows CI compilation, native self-tests and UI smoke test passed (81 ms cold UI). Actual download and boot of a complete Windows image need real-host testing. C# 2.18 unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.2" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
