@@ -1,7 +1,7 @@
 // Standalone Hyper-V backend for WSM Rust. Every mutating operation uses the
 // stored GUID + marker + exact VM name, never a user-provided VM name.
 use crate::wmi::{self,Obj,Scope,Val,R,one,quote};
-use std::{fs,io::Write,os::windows::fs::{MetadataExt,OpenOptionsExt},path::{Path,PathBuf},process::Command,time::{SystemTime,UNIX_EPOCH},thread,time::Duration};
+use std::{fs,io::Write,os::windows::fs::{MetadataExt,OpenOptionsExt},path::{Path,PathBuf},process::Command,time::{SystemTime,UNIX_EPOCH,Instant},thread,time::Duration,sync::atomic::{AtomicBool,Ordering}};
 use std::os::windows::process::CommandExt;
 pub const GB:u64=1073741824;
 pub fn err(e:impl std::fmt::Display)->String{e.to_string()}
@@ -9,6 +9,30 @@ pub fn sys(name:&str)->R<PathBuf>{Ok(PathBuf::from(std::env::var_os("SystemRoot"
 pub fn root()->R<PathBuf>{Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?).join("WindowsSandboxManagerRust").join("VMs"))}
 fn wide(p:&Path)->Vec<u16>{use std::os::windows::ffi::OsStrExt;p.as_os_str().encode_wide().chain(Some(0)).collect()}
 #[link(name="kernel32")]extern "system"{fn GetDriveTypeW(p:*const u16)->u32;fn GetDiskFreeSpaceExW(p:*const u16,a:*mut u64,b:*mut u64,c:*mut u64)->i32;fn GetVolumeInformationW(p:*const u16,n:*mut u16,nn:u32,serial:*mut u32,max:*mut u32,flags:*mut u32,fs:*mut u16,fsn:u32)->i32;fn MoveFileExW(old:*const u16,new:*const u16,flags:u32)->i32;fn GetCompressedFileSizeW(p:*const u16,high:*mut u32)->u32;fn SetLastError(code:u32);}
+// Detect a visible VMConnect window owned by the process we launched. A
+// successful process spawn alone does not mean the user can see the DVD prompt.
+#[link(name="user32")]extern "system"{
+ fn EnumWindows(cb:unsafe extern "system" fn(isize,isize)->i32,arg:isize)->i32;
+ fn GetWindowThreadProcessId(hwnd:isize,pid:*mut u32)->u32;
+ fn IsWindowVisible(hwnd:isize)->i32;
+ fn GetWindowTextW(hwnd:isize,text:*mut u16,max:i32)->i32;
+}
+struct SetupConsole<'a>{pid:u32,name:&'a str,found:bool}
+unsafe extern "system" fn setup_window(hwnd:isize,arg:isize)->i32{
+ let search=&mut *(arg as *mut SetupConsole<'_>);let mut pid=0;
+ GetWindowThreadProcessId(hwnd,&mut pid);
+ if pid!=search.pid||IsWindowVisible(hwnd)==0{return 1}
+ let mut title=[0u16;512];let n=GetWindowTextW(hwnd,title.as_mut_ptr(),title.len() as i32);
+ if n>0&&String::from_utf16_lossy(&title[..n as usize]).contains(search.name){search.found=true;return 0}
+ 1
+}
+fn console_visible(pid:u32,name:&str)->bool{
+ let mut search=SetupConsole{pid,name,found:false};
+ unsafe{EnumWindows(setup_window,&mut search as *mut _ as isize);}search.found
+}
+fn setup_order(disk:String,dvd:Option<String>,mut boot_files:Vec<String>)->Vec<String>{
+ if let Some(dvd)=dvd{vec![dvd,disk]}else{boot_files.push(disk);boot_files}
+}
 pub fn safe_dir(p:&Path)->R<()>{
  let s=p.to_str().ok_or("Invalid path")?;
  if s.len()<3||s.as_bytes()[1]!=b':'||s.as_bytes()[2]!=b'\\'||!s.as_bytes()[0].is_ascii_alphabetic()||p.components().any(|x|matches!(x,std::path::Component::ParentDir|std::path::Component::CurDir)){return Err("Use a local absolute disk path".into())}
@@ -146,6 +170,7 @@ fn verify_idle_inventory(rows:&[(String,Option<u64>)])->R<()>{
  Ok(())
 }
 pub fn self_test()->bool{
+ if setup_order("disk".into(),Some("dvd-1".into()),vec!["unexpected".into()])!=vec!["dvd-1","disk"]||setup_order("disk".into(),None,vec!["windows".into()])!=vec!["windows","disk"]{return false}
  if !retry_name("win10","win10-retry-123-456")||retry_name("win10","win10-retry-..\\bad")||retry_name("win10","win11-retry-123")||retry_name("bogus","bogus-retry-123"){return false}
  let host=("Hosting Computer System".to_owned(),None);
  let vm=|s|("Virtual Machine".to_owned(),s);
@@ -362,14 +387,16 @@ impl Hv{
  }
  fn firmware(&self,vm:&Obj,with_dvd:bool)->R<()>{
   let disk=self.drive_slot(vm,"Microsoft:Hyper-V:Synthetic Disk Drive","0")?;let b=self.boot_source(&disk)?;
-  let mut refs=Vec::new();let sd=self.settings(vm)?;
+  let mut boot_files=Vec::new();let sd=self.settings(vm)?;
   if !with_dvd{
    for old in sd.list("BootSourceOrder")?{
-    let o=self.scope.get(&old)?;if o.num("BootSourceType")?==3{refs.push(o.path()?);}
+    let o=self.scope.get(&old)?;if o.num("BootSourceType")?==3{boot_files.push(o.path()?);}
    }
   }
-  refs.push(b.path()?); // disk first: blank disk falls through to DVD; reboots use disk
-  if with_dvd{refs.push(self.boot_source(&self.drive_slot(vm,"Microsoft:Hyper-V:Synthetic DVD Drive","1")?)?.path()?);}
+  // Only the verified installer DVD in slot 1 is bootable during Setup.
+  // The answer DVD is never a boot target.
+  let dvd=if with_dvd{Some(self.boot_source(&self.drive_slot(vm,"Microsoft:Hyper-V:Synthetic DVD Drive","1")?)?.path()?)}else{None};
+  let refs=setup_order(b.path()?,dvd,boot_files);
   sd.set("BootSourceOrder",Val::strings(&refs)?)?;
   self.scope.method(&self.svc,"ModifySystemSettings",vec![("SystemSettings",Val::string(&sd.xml()?)?)])?;
   let got=self.settings(vm)?.list("BootSourceOrder")?;
@@ -392,15 +419,64 @@ impl Hv{
   self.dvd(&vm,"1",&setup.source)?;self.dvd(&vm,"2",&setup.helper)?;
   self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])
  }
- pub fn boot_setup(&self,p:&Profile,setup:&crate::install::Setup)->R<()>{
+ fn verify_setup(&self,p:&Profile,setup:&crate::install::Setup)->R<Obj>{
   if p.ready||p.maintenance||p.parent.is_some()||p.lab||!self.snapshots(p)?.is_empty(){return Err("Setup profile not ready to boot".into())}
   self.basic()?;let vm=self.own(p)?;
   self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])?;
+  // Verify the source ISO really belongs to DVD slot 1 (not answer.iso).
+  let allocations=self.resources(&vm,"Msvm_StorageAllocationSettingData")?;
+  for (slot,path) in [("1",&setup.source),("2",&setup.helper)]{
+   let drive=self.drive_slot(&vm,"Microsoft:Hyper-V:Synthetic DVD Drive",slot)?;
+   let instance=drive.text("InstanceID")?;let mut matched=0;
+   for r in &allocations{
+    if r.text("ResourceSubType")?!="Microsoft:Hyper-V:Virtual CD/DVD Disk"{continue}
+    if self.scope.get(&r.text("Parent")?)?.text("InstanceID")?!=instance{continue}
+    let files=r.list("HostResource")?;
+    if files.len()!=1||!same(Path::new(&files[0]),path){return Err(format!("Incorrect DVD media in SCSI slot {slot}"))}
+    matched+=1;
+   }
+   if matched!=1{return Err(format!("DVD slot {slot} not verified"))}
+  }
   for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Installer network adapter present".into())}}
   for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Installer integration not disabled".into())}}
-  self.secure_guest(p,&vm)?;
-  if vm.num("EnabledState")?==3{self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(2))])?;}
-  self.connect(p)
+  self.secure_guest(p,&vm)?;Ok(vm)
+ }
+ pub fn boot_setup(&self,p:&Profile,setup:&crate::install::Setup,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
+  let vm=self.verify_setup(p,setup)?;
+  if vm.num("EnabledState")?!=3{return self.connect(p)}
+  self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;
+  if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
+  report("Opening VMConnect BEFORE powering on. Focus the VM window; press Space when DVD asks.".into());
+  let name=p.name();let mut console=Command::new(sys("vmconnect.exe")?).arg("localhost").arg(&name).spawn().map_err(err)?;
+  // Bounded wait, no polling on the UI thread. If VMConnect reuses another
+  // instance or isn't visible, leave the VM OFF rather than miss the prompt.
+  let start=Instant::now();
+  while !console_visible(console.id(),&name){
+   if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
+   if !self.off(p)?{return Ok(())}
+   if console.try_wait().map_err(err)?.is_some()||start.elapsed()>=Duration::from_secs(15){
+    return Err("VMConnect window was not verified; automatic power-on skipped. The VM remains off. Open this VM in Hyper-V Manager and click Start inside its console, then press Space at the DVD prompt.".into())
+   }
+   thread::sleep(Duration::from_millis(200));
+  }
+  for sec in (1..=4).rev(){
+   report(format!("Starting in {sec} s. Click inside VMConnect; press Space ONLY at the DVD boot prompt."));
+   for _ in 0..5{
+    if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
+    if !console_visible(console.id(),&name){return Err("VMConnect closed; VM not started automatically".into())}
+    thread::sleep(Duration::from_millis(200));
+   }
+  }
+  if cancel.load(Ordering::Relaxed){return Err("Setup cancelled; VM remains off".into())}
+  // Revalidate media, isolation, power state and exact DVD-first order after
+  // waiting for the console. No automatic keystrokes or security changes.
+  let current=crate::install::read(p)?;let vm=self.verify_setup(p,&current)?;
+  if vm.num("EnabledState")?!=3{return Ok(())}
+  self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;
+  if cancel.load(Ordering::Relaxed)||!console_visible(console.id(),&name){return Err("Setup cancelled or console closed; automatic power-on skipped".into())}
+  self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(2))])?;
+  report("VM powered on. Wait for Windows Setup; no key is needed after the first reboot.".into());
+  Ok(())
  }
  pub fn finish_setup(&self,p:&mut Profile)->R<()>{
   let vm=self.require_off(p)?;let setup=crate::install::read(p)?;
@@ -420,11 +496,11 @@ impl Hv{
   if disk.len()!=1{return Err("LAB disk allocation invalid".into())}let path=PathBuf::from(&disk[0]);
   if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||path.extension().and_then(|s|s.to_str())!=Some("avhdx"){return Err("LAB disk outside owned checkpoint".into())}
   self.lab_devices(&vm,&path,&[iso])?;for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Network adapter still present".into())}}for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Integration not disabled".into())}}if !p.lab||p.snapshot.is_empty()||one(self.snapshots(p)?,"lab checkpoint")?.text("InstanceID")?!=p.snapshot{return Err("Lab checkpoint not verified".into())}if vm.num("EnabledState")?==3{let active=self.active_disk(p)?;let xml=self.disk_info(&active)?;if same(&active,&p.disk())||field(&xml,"Type")?!="4"||!same(Path::new(&field(&xml,"ParentPath")?),&p.disk()){return Err("Isolated writable layer not verified".into())}}Ok(())}
- pub fn start(&self,p:&mut Profile,ram:u64,cpu:u64,net:bool,switch:&str,reset:bool,lab:bool,budget_:u64,cam:bool,mic:bool,files:bool)->R<()>{
+ pub fn start(&self,p:&mut Profile,ram:u64,cpu:u64,net:bool,switch:&str,reset:bool,lab:bool,budget_:u64,cam:bool,mic:bool,files:bool,report:&dyn Fn(String),cancel:&AtomicBool)->R<()>{
   if p.maintenance{return Err("Incomplete maintenance/creation; inspect Hyper-V and files".into())}
   if crate::install::pending(p)&&!p.ready{
    if lab{return Err("Finish Windows installation first".into())}
-   return self.boot_setup(p,&crate::install::read(p)?)
+   return self.boot_setup(p,&crate::install::read(p)?,report,cancel)
   }
   self.basic()?; // no host DVD/VHDX mounting and no Enhanced Session redirection
   if !lab&&(cam||mic||files){return Err("No-host-mount mode uses Basic Session; disable camera, microphone and clipboard/file redirection. No global policy is changed.".into())}

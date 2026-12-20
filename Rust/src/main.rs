@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.7 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.8 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -48,7 +48,7 @@ mod win {
     const WALL:usize=285;const WALL_CLEAR:usize=286;const VOL_LABEL:usize=287;const WALL_NAME:usize=288;const HV_RAM:usize=278;const HV_NET:usize=279;const HV_REFRESH:usize=280;
     const HV_CAM:usize=290;const HV_MIC:usize=291;const HV_CLIP:usize=292;const HV_SWITCHES:usize=293;
     const TOOL_URL:usize=294;const TOOL_HASH:usize=295;const TOOL_VHDX:usize=296;const TOOL_WIM:usize=297;const TOOL_ESD:usize=298;const DBI_SCAN:usize=299;const DBI_BUILD:usize=300;const TOOL_STATUS:usize=301;const CANCEL_WORK:usize=302;const CLEAN_BASE:usize=303;const OPEN_DATA:usize=304;const COPY_DIAG:usize=305;const REM_WINDOW:usize=306;const REM_SYSTEM:usize=307;const GITHUB:usize=308;const LAB_FILTER:usize=309;const LAB_COMMAND:usize=310;const G_FILE_LIMIT:usize=311;const G_ACL_LIMIT:usize=312;
-    const LAB_VM_STATUS:usize=317;const LAB_RUN_APP:usize=318;const G_APP:usize=319;const LAB_OPEN_LOGS:usize=320;const LAB_DISK:usize=321;const LAB_LEGACY:usize=322;const LAB_AUDIT:usize=323;const OP_STATUS:usize=324;const HV_CHECK:usize=325;const PROFILE_FOLDER:usize=326;const TOOL_PREP_VHDX:usize=327;const HV_DOWNLOAD:usize=328;const TOOL_AUTO:usize=329;
+    const LAB_VM_STATUS:usize=317;const LAB_RUN_APP:usize=318;const G_APP:usize=319;const LAB_OPEN_LOGS:usize=320;const LAB_DISK:usize=321;const LAB_LEGACY:usize=322;const LAB_AUDIT:usize=323;const OP_STATUS:usize=324;const HV_CHECK:usize=325;const PROFILE_FOLDER:usize=326;const TOOL_PREP_VHDX:usize=327;const HV_DOWNLOAD:usize=328;const TOOL_AUTO:usize=329;const TOOL_ISO_SOURCE:usize=330;const TOOL_VM_SOURCE:usize=331;
     const WM_CTLCOLORLISTBOX:u32=0x134;const LB_ADDSTRING:u32=0x180;const LB_RESETCONTENT:u32=0x184;const LB_SETHORIZONTALEXTENT:u32=0x194;
     const WS_VSCROLL:u32=0x00200000;const WS_HSCROLL:u32=0x00100000;
 
@@ -667,11 +667,11 @@ mod win {
                         }
                     })();
                     let p=result.map_err(|e|format!("{e} | New files/logs: {}",folder.display()))?;
-                    return Ok(if id==HV_IMPORT{format!("{}: VHDX imported. Start, finish setup, power off, then mark ready.",p.name())}else{format!("{}: 4/4 • Windows Setup started INSIDE Hyper-V. Press a key at the DVD boot prompt if shown, complete any edition/OOBE screens, verify winver, shut down, then mark ready. To stop setup, use emergency power off of this VM.",p.name())})
+                    return Ok(if id==HV_IMPORT{format!("{}: VHDX imported. Start, finish setup, power off, then mark ready.",p.name())}else{format!("{}: 4/4 • VM powered on; DVD first. Focus VMConnect and press Space at the DVD boot prompt. Do not press a key after first reboot. Finish Setup, verify winver, power off and mark ready.",p.name())})
                 }
                 let mut p=Profile::load(&req.mode)?;
                 match id{
-                    GO_BACKEND|GO_LAB=>{progress("Validating VM, resources and isolation…".into());hv.start(&mut p,req.ram,req.cpu,req.net,&req.switch,req.reset,id==GO_LAB,req.budget,req.cam,req.mic,req.files)?;Ok(if id==GO_LAB{"Protected VM started. Inside guest open the read-only Observer DVD and run Observer.exe --guest-lab (then Start watching)."}else{"VM start requested; VMConnect opened"}.into())},
+                    GO_BACKEND|GO_LAB=>{progress("Validating VM, resources and isolation…".into());if id==GO_BACKEND&&install::pending(&p)&&!p.ready{let _=tx.send(WorkerEvent::CancelEnabled(true));}hv.start(&mut p,req.ram,req.cpu,req.net,&req.switch,req.reset,id==GO_LAB,req.budget,req.cam,req.mic,req.files,&progress,&cancel)?;Ok(if id==GO_LAB{"Protected VM started. Inside guest open the read-only Observer DVD and run Observer.exe --guest-lab (then Start watching)."}else{"VM start requested; VMConnect opened"}.into())},
                     HV_READY=>{if !hv.off(&p)?||p.maintenance||p.lab{return Err("VM not safely powered off".into())}if install::pending(&p){hv.finish_setup(&mut p)?;}else{p.ready=true;p.save()?;}Ok("Profile marked ready; setup DVDs detached when present".into())},
                     HV_STOP=>{hv.stop(&p,false)?;Ok("Guest shutdown requested".into())},
                     HV_EMERGENCY|LAB_EMERGENCY=>{hv.stop(&p,true)?;Ok("Emergency power off confirmed".into())},
@@ -712,7 +712,7 @@ mod win {
             },
             WorkerEvent::Done(res,origin)=>{(*APP).worker=None;(*APP).cancel=None;(*APP).cancel_enabled=false;KillTimer(h,5);set_busy(false);
                 
-                match res{Ok(s)=>{if !s.is_empty(){operation_status(s.clone());if matches!(origin,DBI_SCAN|DBI_BUILD|TOOL_VHDX|HV_CHECK|HV_GET|HV_MEDIA|TOOL_PREP_VHDX){message(h,&s);}}},Err(e)=>{(*APP).last_error=e.clone();operation_status(tr("Операция не завершена. Подробности — в настройках → диагностика.","Операцію не завершено. Подробиці — в налаштуваннях → діагностика.","Operation incomplete. See Settings → Copy diagnostics.").to_owned());message(h,&e);}}
+                match res{Ok(s)=>{if !s.is_empty(){operation_status(s.clone());if matches!(origin,DBI_SCAN|DBI_BUILD|TOOL_VHDX|HV_CHECK|TOOL_PREP_VHDX){message(h,&s);}}},Err(e)=>{(*APP).last_error=e.clone();operation_status(tr("Операция не завершена. Подробности — в настройках → диагностика.","Операцію не завершено. Подробиці — в налаштуваннях → діагностика.","Operation incomplete. See Settings → Copy diagnostics.").to_owned());message(h,&e);}}
                 update_view();if matches!(origin,GO_BACKEND|GO_LAB|HV_GET|HV_MEDIA)&&!(*APP).budget_watch{(*APP).budget_watch=true;SetTimer(h,6,4000,0);}
             },WorkerEvent::Monitor(_)=>{}
         }}
@@ -753,7 +753,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.7 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.8 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -824,7 +824,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         for (id,x,w) in [(TOOL_VHDX,286,218),(TOOL_WIM,514,218),(TOOL_ESD,742,226)]{add("BUTTON","",id,TOOLS,WS_TABSTOP|OWNER,x,336,w,39);}
         add("BUTTON","",DBI_SCAN,TOOLS,WS_TABSTOP|OWNER,286,385,330,39);add("BUTTON","",DBI_BUILD,TOOLS,WS_TABSTOP|OWNER,626,385,342,39);
         add("BUTTON","",CLEAN_BASE,TOOLS,WS_TABSTOP|OWNER,286,434,330,39);add("BUTTON","",HV_CHECK,TOOLS,WS_TABSTOP|OWNER,626,434,342,39);add("BUTTON","",PROFILE_FOLDER,TOOLS,WS_TABSTOP|OWNER,286,483,330,39);
-        add("BUTTON","",TOOL_PREP_VHDX,TOOLS,WS_TABSTOP|OWNER,626,483,342,39);add("BUTTON","",TOOL_AUTO,TOOLS,WS_TABSTOP|OWNER,286,532,682,37);add("STATIC","",TOOL_STATUS,TOOLS,0,286,576,682,64);
+        add("BUTTON","",TOOL_PREP_VHDX,TOOLS,WS_TABSTOP|OWNER,626,483,342,39);add("BUTTON","",TOOL_AUTO,TOOLS,WS_TABSTOP|OWNER,286,532,682,37);add("BUTTON","",TOOL_ISO_SOURCE,TOOLS,WS_TABSTOP|OWNER,286,575,330,32);add("BUTTON","",TOOL_VM_SOURCE,TOOLS,WS_TABSTOP|OWNER,626,575,342,32);add("STATIC","",TOOL_STATUS,TOOLS,0,286,610,682,36);
 },_=>{}
         }
         if matches!(group,LAB|GUEST)&&get(LAB_LIST)==0{
@@ -851,7 +851,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
             (281,tr("ОЗУ, МБ","ОЗП, МБ","RAM, MB")),(283,tr("Ёмкость, ГиБ","Ємність, ГіБ","Capacity, GiB")),(284,tr("Бюджет, ГиБ (0=нет)","Бюджет, ГіБ (0=ні)","Host budget, GiB (0=off)")),
             (HV_CAM,tr("Камера","Камера","Camera")),(HV_MIC,tr("Микрофон","Мікрофон","Microphone")),(HV_CLIP,tr("Файлы / буфер","Файли / буфер","Files / clipboard")),(HV_SWITCHES,tr("Коммутаторы","Комутатори","Switches")),
             (REM_WINDOW,tr("Запоминать окно","Запам’ятати вікно","Remember window")),(REM_SYSTEM,tr("Запоминать систему","Запам’ятати систему","Remember OS")),(OPEN_DATA,tr("Папка данных","Папка даних","Data folder")),(COPY_DIAG,tr("Копировать диагностику","Копіювати діагностику","Copy diagnostics")),
-            (TOOL_AUTO,tr("Скачать Windows и установить автоматически","Завантажити Windows та встановити автоматично","Download Windows & install automatically")),(HV_DOWNLOAD,tr("Получить готовый VHDX…","Отримати готовий VHDX…","Get ready-made VHDX…")),(TOOL_PREP_VHDX,tr("Скачать и подготовить VM","Завантажити й підготувати VM","Download & prepare VM")),(TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("Скачать WIM","Завантажити WIM","Download WIM")),(TOOL_ESD,tr("Скачать ESD","Завантажити ESD","Download ESD")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(HV_CHECK,tr("Проверить Hyper-V","Перевірити Hyper-V","Check Hyper-V")),(PROFILE_FOLDER,tr("Папка выбранной VM","Папка вибраної VM","Selected VM folder")),(LAB_COMMAND,tr("Инструкция аудита","Інструкція аудиту","Audit instructions")),
+            (TOOL_ISO_SOURCE,tr("ISO Microsoft • ссылка","ISO Microsoft • посилання","Microsoft ISO • link")),(TOOL_VM_SOURCE,tr("Готовые VM • источники","Готові VM • джерела","Ready-made VMs • sources")),(TOOL_AUTO,tr("Скачать Windows и установить автоматически","Завантажити Windows та встановити автоматично","Download Windows & install automatically")),(HV_DOWNLOAD,tr("Получить готовый VHDX…","Отримати готовий VHDX…","Get ready-made VHDX…")),(TOOL_PREP_VHDX,tr("Скачать и подготовить VM","Завантажити й підготувати VM","Download & prepare VM")),(TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("Скачать WIM","Завантажити WIM","Download WIM")),(TOOL_ESD,tr("Скачать ESD","Завантажити ESD","Download ESD")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(HV_CHECK,tr("Проверить Hyper-V","Перевірити Hyper-V","Check Hyper-V")),(PROFILE_FOLDER,tr("Папка выбранной VM","Папка вибраної VM","Selected VM folder")),(LAB_COMMAND,tr("Инструкция аудита","Інструкція аудиту","Audit instructions")),
             (HV_FIXED,tr("Фиксированный VHDX","Фіксований VHDX","Fixed VHDX")),(HV_NET,tr("Интернет","Інтернет","Network")),(HV_RESET,tr("Сброс изменений при следующем запуске","Скидання змін при наступному запуску","Reset session changes on next start")),
             (HV_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(HV_MEDIA,tr("Установка из ISO","Встановлення з ISO","Install from ISO")),(HV_GET,tr("Скачать и установить","Завантажити й встановити","Download & install")),(HV_READY,tr("Настройка завершена","Налаштування завершено","Setup complete")),
             (HV_RESTORE,tr("Сброс сеанса","Скинути сеанс","Reset session")),(HV_COMPACT,tr("Сжать VHDX","Стиснути VHDX","Compact VHDX")),(HV_STOP,tr("Выключить VM","Вимкнути VM","Shut down VM")),(HV_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(LAB_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(HV_MANAGER,tr("Hyper-V Manager","Hyper-V Manager","Hyper-V Manager")),(HV_REFRESH,tr("Обновить статус","Оновити статус","Refresh status")),
@@ -1110,9 +1110,11 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::profile_folder(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|dir|{hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.7\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.8\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
+                        TOOL_ISO_SOURCE=>download::official_iso_link(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|url|launch(h,Path::new(url),"")),
+                        TOOL_VM_SOURCE=>{let info=tr("Microsoft больше не публикует проверенную готовую VHDX для LTSC 2019 / Windows 11 21H2 / текущей Windows 11 на прежней странице. Quick Create документирует отдельную готовую среду Windows 10 1909 для MSIX, не LTSC 2019; доступность зависит от каталога. Открыть официальную справку? Для выбранной редакции используйте официальный ISO или собственный доверенный VHDX с SHA-256 издателя.","Microsoft не публікує перевірений готовий VHDX для обраних редакцій на попередній сторінці. Quick Create документує окреме середовище Windows 10 1909 для MSIX, не LTSC 2019. Відкрити офіційну довідку? Використовуйте офіційний ISO або довірений VHDX з SHA-256 видавця.","No verified direct VHDX for these editions is available on Microsoft's former VM page. Quick Create documents a separate Windows 10 1909 MSIX environment, not LTSC 2019; gallery availability may vary. Open Microsoft guidance? Use official ISO or a trusted VHDX with publisher SHA-256 for the selected release.");if MessageBoxW(h,wide(info).as_ptr(),wide("Microsoft • VM sources").as_ptr(),0x124)==6{launch(h,Path::new("https://learn.microsoft.com/en-us/windows/msix/packaging-tool/quick-create-vm"),"")}else{Ok(())}},
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
                         G_START=>guest_start(h),G_STOP=>{guest_stop(h);Ok(())},G_SAVE=>{drain_observer();if let Some(path)=choose_file(h,true){lab::save(&path,&(*APP).entries)}else{Ok(())}},_=>Ok(())
                     };
@@ -1151,7 +1153,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.7 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.8 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -1164,7 +1166,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         initialise();chrome(h);ShowWindow(h,window.2);UpdateWindow(h);
         if smoke{let n=(&(*APP).controls).len();let elapsed=start.elapsed().as_millis();let cold=(*APP).built==NATIVE&&n<=32;
             for id in 101..=107{select(h,id);}let warm=(&(*APP).controls).len();
-            for id in 101..=107{select(h,id);}let reuse=(&(*APP).controls).len()==warm&&get(HV_DOWNLOAD)!=0&&get(TOOL_PREP_VHDX)!=0&&get(TOOL_AUTO)!=0;
+            for id in 101..=107{select(h,id);}let reuse=(&(*APP).controls).len()==warm&&get(HV_DOWNLOAD)!=0&&get(TOOL_PREP_VHDX)!=0&&get(TOOL_AUTO)!=0&&get(TOOL_ISO_SOURCE)!=0&&get(TOOL_VM_SOURCE)!=0;
             // Simulate a worker without starting any VM or touching storage.
             let (_tx,rx)=mpsc::channel();(*APP).worker=Some(rx);(*APP).cancel=Some(Arc::new(AtomicBool::new(false)));(*APP).cancel_enabled=true;
             let original=(*APP).selected_hv;set_busy(true);select(h,if original==102{103}else{102});let pinned=(*APP).selected_hv==original;

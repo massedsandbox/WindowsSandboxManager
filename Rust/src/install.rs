@@ -98,7 +98,7 @@ pub fn prepare(hv:&Hv,mode:&str,folder:PathBuf,source:&Path,capacity:u64,budget:
  p.maintenance=false;p.save()?;
  cancelled(cancel)?;
  report("Booting Windows Setup inside Hyper-V…".into());
- hv.boot_setup(&p,&setup)?;
+ hv.boot_setup(&p,&setup,report,cancel)?;
  if cancel.load(Ordering::Relaxed){hv.stop(&p,true)?;return Err("Setup VM stopped at cancellation request; incomplete disk preserved".into())}
  Ok(p)
 }

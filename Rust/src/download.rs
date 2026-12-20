@@ -31,6 +31,7 @@ fn source(mode:&str)->R<(&'static str,u64,&'static str)>{match mode{
  "win10"=>Ok(("https://software-download.microsoft.com/download/sg/17763.107.101029-1455.rs5_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso",4056193024,"668fe1af70c2f7416328aee3a0bb066b12dc6bbd2576f40f812b95741e18bc3a")),
  "win11-21h2"=>Ok(("https://software-download.microsoft.com/download/sg/22000.194.210913-1444.co_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",5004828672,"e8b1d2a1a85a09b4bf6154084a8be8e3c814894a15a7bcf3e8e63fcfa9a528cb")),
  "win11"=>Ok(("https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us",0,"")),_=>Err("Invalid edition".into())}}
+pub fn official_iso_link(mode:&str)->R<&'static str>{source(mode).map(|(url,_,_)|url)}
 unsafe fn header(req:H,kind:u32)->R<String>{let mut p=[0u16;8192];let mut bytes=(p.len()*2)as u32;ok(WinHttpQueryHeaders(req,kind,ptr::null(),p.as_mut_ptr().cast(),&mut bytes,ptr::null_mut()))?;Ok(String::from_utf16_lossy(&p[..p.iter().position(|&x|x==0).unwrap_or(p.len())]))}
 pub fn get(mode:&str,folder:&Path,reserve:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{let (start,expected,hash)=source(mode)?;get_inner(start,expected,hash,"iso",true,mode,folder,reserve,0,report,cancel)}
 // Reuse only a historical ISO matching the built-in exact byte count AND
@@ -76,7 +77,7 @@ fn iso_magic(bytes:&[u8])->bool{
 fn get_inner(start:&str,expected:u64,hash:&str,ext:&str,microsoft:bool,mode:&str,folder:&Path,reserve:u64,budget:u64,report:&dyn Fn(String),cancel:&AtomicBool)->R<PathBuf>{
  let mut u=start.to_owned();let original=parse_url(start,microsoft)?.0.to_ascii_lowercase();let part=folder.join(format!("image.{ext}.part"));let dest=folder.join(format!("image.{ext}"));let mut own_part=false;
  let result=(||unsafe{
- let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.7").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
+ let s=Handle::new(WinHttpOpen(wide("WSM-Rust/3.3.0-rc.8").as_ptr(),4,ptr::null(),ptr::null(),0))?;ok(WinHttpSetTimeouts(s.0,15000,15000,15000,15000))?;
  for _ in 0..8{stopped(cancel)?;let (host,path)=parse_url(&u,microsoft)?;if !microsoft&&!host.eq_ignore_ascii_case(&original){return Err("Cross-host redirect rejected. Use the final HTTPS address from the trusted publisher.".into())}
  let c=Handle::new(WinHttpConnect(s.0,wide(host).as_ptr(),443,0))?;let r=Handle::new(WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000))?;
  // WINHTTP_OPTION_REDIRECT_POLICY_NEVER: manually validate every hop.
