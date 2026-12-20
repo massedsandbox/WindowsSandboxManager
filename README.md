@@ -7,16 +7,16 @@
 A lightweight Windows launcher for the built-in Windows Sandbox and independent Hyper-V virtual machines.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white)
-![Rust 3.3.0-rc.8](https://img.shields.io/badge/Rust-3.3.0--rc.8-orange?style=flat-square&logo=rust&logoColor=white)
+![Rust 3.3.0-rc.9](https://img.shields.io/badge/Rust-3.3.0--rc.9-orange?style=flat-square&logo=rust&logoColor=white)
 ![C%23 2.18](https://img.shields.io/badge/C%23-2.18-512BD4?style=flat-square&logo=dotnet&logoColor=white)
 ![Build](https://github.com/massedsandbox/WindowsSandboxManager/actions/workflows/build.yml/badge.svg)
 
-[![Download Rust](https://img.shields.io/badge/Download-Rust%203.3.0--rc.8%20%7C%201.40%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.8/WindowsSandboxManager_Rust_v3.3.0-rc.8.exe)
+[![Download Rust](https://img.shields.io/badge/Download-Rust%203.3.0--rc.9%20%7C%201.43%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.9/WindowsSandboxManager_Rust_v3.3.0-rc.9.exe)
 [![Download CSharp](https://img.shields.io/badge/Download-C%23%202.18%20%7C%20448%20KiB-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)
 
 [Features](#features) • [Quick start](#quick-start) • [Malware-lab](#malware-lab) • [Build from source](#build-from-source) • [Русский](#русский)
 
-[Rust 3.3.0-rc.8 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.3.0-rc.8) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
+[Rust 3.3.0-rc.9 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.3.0-rc.9) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
 
 </div>
 
@@ -24,16 +24,16 @@ A lightweight Windows launcher for the built-in Windows Sandbox and independent 
 
 ## Choose your edition
 
-| | 🦀 Rust 3.3.0-rc.8 | 💜 C# 2.18 |
+| | 🦀 Rust 3.3.0-rc.9 | 💜 C# 2.18 |
 |:---|:---|:---|
-| Executable | 1.40 MiB | 448 KiB |
+| Executable | 1.43 MiB | 448 KiB |
 | Interface | Native Win32 | .NET WinForms |
 | Independent executable | ✅ | ✅ |
 | PowerShell dependency | None | None |
 | Additional Rust compiler or SDK to run | Not required | Not required |
 | Status | Release candidate | Alternative edition |
 
-Rust 3.3.0-rc.8 initialized its main window in **125 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
+Rust 3.3.0-rc.9 initialized its main window in **72 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
 
 ## Features
 
@@ -112,7 +112,7 @@ Image download availability and licensing vary. Windows Sandbox Manager does not
 
 ## Build from source
 
-The host implementations live independently in this repository. Rust 3.3.0-rc.8 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
+The host implementations live independently in this repository. Rust 3.3.0-rc.9 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
 
 | Path | Purpose |
 |---|---|
@@ -146,7 +146,7 @@ The Rust build uses native Windows APIs, WMI COM, WinHTTP and DISM for WIM resea
 - Индикатор операций, отмена подготовки, остановка установки VM, диагностика Hyper-V, папка профиля и копирование ошибок.
 - Готовый VHDX по доверенной HTTPS-ссылке и SHA-256 издателя: проверка образа, подготовка выключенной VM без ISO и без второй полной копии диска. Встроенных проверенных ссылок на готовые образы нет; первый запуск без сети до проверки Windows и отметки готовности.
 
-**[Скачать Rust 3.3.0-rc.8](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.8/WindowsSandboxManager_Rust_v3.3.0-rc.8.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
+**[Скачать Rust 3.3.0-rc.9](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.9/WindowsSandboxManager_Rust_v3.3.0-rc.9.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
 
 Rust — быстрый самостоятельный лаунчер, C# — альтернативная версия. В Rust встроен неизменённый наблюдатель C# 2.18 для запуска только внутри Sandbox; Smart App Control не отключается. Для наблюдения нажмите «Начать наблюдение» в госте. Логи остаются в госте, общей папки для записи нет. Релиз предварительный; полный запуск новой установки в Hyper-V ещё не проверен. Basic Session обязательна: если политика расширенного сеанса включена, лаунчер предлагает отключить её для всех VM только после явного подтверждения и проверки, что все VM выключены; настройку можно восстановить вручную. Для Windows 11 может потребоваться включить TPM в Hyper-V Manager. Отмена подготовки не удаляет старые данные. Malware LAB не гарантирует абсолютную изоляцию. Dynamic Base Lab не заменяет загрузочный VHDX.
 
@@ -173,3 +173,7 @@ Independent project — not affiliated with Microsoft.
 - VMConnect is opened and its visible console checked before a four-second countdown to power-on. No setup success pop-up steals the DVD prompt focus; if the console cannot be verified, auto-start is skipped.
 - Tools now links to selected Microsoft ISO and [Quick Create guidance](https://learn.microsoft.com/en-us/windows/msix/packaging-tool/quick-create-vm). This is not a verified direct VHDX for LTSC 2019 or Windows 11. Trusted publisher SHA-256 remains required for direct VHDX downloading.
 - Windows CI self-tests and UI smoke tests passed; physical Hyper-V installation is not verified.
+
+### RC9 – WSM Image Catalog
+
+A separate lazy-loaded catalog tab holds local per-edition HTTPS sources and publisher SHA-256. Download and prepare a VM, download only, import, or build from the official ISO. An existing app-downloaded VHDX is rehashed before reuse. Export an owned ready offline standalone VHDX and checksum to a new private file; this explicitly makes an additional copy and never publishes Windows automatically. [Public image metadata](catalog/images.json) contains official ISO references only; no authorized ready-made Windows VHDX is hosted by WSM. Physical Hyper-V export and deployment remain unverified; Windows configuration and UI self-tests passed.
