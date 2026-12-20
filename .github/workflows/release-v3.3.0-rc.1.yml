@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.1 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.1.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50557801907 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.1.exe
+          echo '936b9c7f4e066a83707800b5ab41f716d80995a1d76ac57d85c69445284c39a6  WindowsSandboxManager_Rust_v3.3.0-rc.1.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.1 WindowsSandboxManager_Rust_v3.3.0-rc.1.exe --target dd7a8221f8433340c8e146dc3cd5a01f9a0fc75d --title "Windows Sandbox Manager — Rust 3.3.0-rc.1" --prerelease --notes "Release candidate: persistent preparation cancellation and guarded Stop VM setup, pinned VM target, red emergency buttons, read-only Hyper-V readiness check, selected profile folder, last operation/error diagnostics. Improved setup recovery UI, worker disconnect handling and existing-profile input validation. Windows CI build, native self-tests and UI tests passed (96 ms cold UI, cancellation and target pinning verified). No host VHDX/ISO mounting, no global policy changes, Guest-only setup and Basic Session retained. Real Hyper-V guest setup and stop still require testing on a supported Windows machine. C# 2.18 unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.1" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
