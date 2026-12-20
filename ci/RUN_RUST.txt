@@ -1,4 +1,4 @@
-Windows Sandbox Manager 3.1.6 Rust — standalone Win32 application
+Windows Sandbox Manager 3.2.0 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 Hyper-V operations request explicit UAC elevation only when required. The normal
 Sandbox path does not require Hyper-V management WMI or elevate the launcher.
@@ -7,16 +7,15 @@ modified automatically. Full Hyper-V must be enabled and VMMS running.
 Original Sandbox uses the host Windows version. Hyper-V profiles use a separate
 store in LOCALAPPDATA\WindowsSandboxManagerRust\VMs. C# profiles are untouched.
 For Windows 11 enable virtual TPM in Hyper-V Manager if required.
-Normal Hyper-V mode supports device redirection policies applied to the owned
-offline guest. Enhanced Session and supported guest settings may be required.
+All Hyper-V modes use Basic Session. Camera, microphone, clipboard and files
+redirection are disabled; no offline guest registry editing.
 Protected LAB requires Basic Session, a ready standalone dynamic VHDX, network
 and redirections disabled. No absolute malware safety. Do not bypass checks.
-Native image edition picker, DISM deployment, verified HTTPS image downloads,
+Guest Windows Setup from bootable ISO, verified HTTPS image downloads,
 capacity and monitored budget, network selection, checkpoint reset, compaction,
-optional offline component cleanup, emergency power off, protected LAB.
+unmounted Pretrimmed compaction, emergency power off, protected LAB.
 Historical Microsoft download links may no longer work. Custom downloads require
-a trusted publisher's SHA-256. New VM first boot requires OOBE. Mark Setup complete
-only after safely turning the VM off. Failed preparation leaves files and logs.
+a trusted publisher's SHA-256. New VM Setup runs inside Hyper-V; press a DVD boot key if prompted and finish any edition selection and OOBE in the guest. Check winver and shut down before marking setup complete; that ejects the setup DVDs. Failed preparation leaves files and logs.
 Host budget is not a hard quota; monitor runs only while launcher is open.
 Optional guest observer reacts to configured file/ACL thresholds best effort;
 malware can interfere with it. Native Sandbox LAB logs are guest-local.
@@ -27,8 +26,7 @@ Liquid Glass uses native Win32 appearance and supported DWM settings, not real
 optical refraction. Language coverage includes English operational diagnostics.
 Full Hyper-V runtime and physical host performance are not verified by CI.
 
-LAB: guest log observer opens at sign-in and starts best-effort observation.
-For protected Hyper-V this uses the disposable checkpoint only. Native Sandbox
+LAB: for protected Hyper-V, launch Observer.exe --guest-lab from the read-only observer DVD in the guest, then start observing. Writes use the disposable checkpoint only. Native Sandbox
 process detection is independent from Hyper-V and refreshes every 10 seconds.
 Guest logs remain guest-local; the rolling log retains up to 5000 entries.
 
@@ -52,6 +50,4 @@ any executable; no bypass or policy change is attempted. Native Rust observer
 uses the same direct launch and watches the desktop by default in Sandbox.
 Windows audit remains available without any observer executable.
 
-VHDX deployment normalizes CIM Char16 drive letters, waits briefly for assignment,
-then checks WMI ownership and independently confirms OS device/partition numbers.
-A mismatch blocks writes; existing incomplete profile folders are never overwritten.
+Guest-only installation creates a new blank dynamic/fixed VHDX through Hyper-V WMI, attaches the bootable installer ISO and tiny nonbootable answer ISO to the owned VM, and verifies exact storage/device slots before boot. No VHDX or ISO is mounted on the host. Windows Setup only formats the blank guest disk; WillWipeDisk=false. No TPM or Secure Boot bypass. Official pinned historical media selects index 1; other media may require image choice in guest. Account OOBE and winver confirmation are manual. Windows 11 may need TPM enabled through Hyper-V Manager before pressing Start VM. During preparation use Cancel; after boot use guest shutdown or explicit emergency VM stop. Installation monitors low free space while the launcher is open; not a hard quota. WIM/ESD alone cannot boot; download/import tools remain, DBI uses standalone WIM only. C# edition unchanged.

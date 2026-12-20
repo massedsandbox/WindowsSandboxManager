@@ -173,13 +173,134 @@ impl Hv{
  }
  pub fn active_disk(&self,p:&Profile)->R<PathBuf>{let vm=self.require_off(p)?;let r=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?;let files=r.list("HostResource")?;if files.len()!=1{return Err("Ambiguous disk allocation".into())}let path=PathBuf::from(&files[0]);safe_file(&path)?;if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||!matches!(path.extension().and_then(|s|s.to_str()),Some("vhdx"|"avhdx")){return Err("Disk outside owned folder".into())}Ok(path)}
  fn basic(&self)->R<()>{let v=self.scope.one("Msvm_VirtualSystemManagementServiceSettingData")?;if v.boolean("EnhancedSessionModeEnabled")?{return Err("Disable Allow enhanced session mode in Hyper-V Settings > Enhanced Session Mode Policy (host), then retry. WSM never changes global policy.".into())}Ok(())}
- fn lab_devices(&self,vm:&Obj)->R<()>{let mut count=0;for r in self.resources(vm,"Msvm_StorageAllocationSettingData")?{if r.list("HostResource")?.iter().any(|v|!v.trim().is_empty()){if r.text("ResourceSubType")?!="Microsoft:Hyper-V:Virtual Hard Disk"{return Err("External storage attached".into())}count+=1;}}if count!=1{return Err("Exactly one attached disk required".into())}
-  for r in self.resources(vm,"Msvm_ResourceAllocationSettingData")?{let s=r.text("ResourceSubType")?.to_ascii_lowercase();if ["gpu","remote fx","remotefx","pciexpress","pci express","fibre channel","physical disk","usb","passthrough"].iter().any(|x|s.contains(x)){return Err(format!("External device: {s}"))}if s.contains("serial")||s.contains("com port"){for k in ["HostResource","Connection"]{if r.list(k)?.iter().any(|v|!v.is_empty()){return Err("Serial device redirected".into())}}}}Ok(())}
+ // Only an owned file-backed disk and the exact expected read-only DVD
+ // images are allowed. No pass-through disks, writable host shares, or
+ // external devices are configured by this launcher.
+ fn verify_storage(&self,vm:&Obj,disk:&Path,dvds:&[PathBuf])->R<()>{
+  let mut disks=0;let mut seen=vec![false;dvds.len()];
+  for r in self.resources(vm,"Msvm_StorageAllocationSettingData")?{
+   let files=r.list("HostResource")?;let files:Vec<_>=files.iter().filter(|x|!x.trim().is_empty()).collect();if files.is_empty(){continue}
+   if files.len()!=1{return Err("Ambiguous storage allocation".into())}
+   let path=Path::new(files[0]);match r.text("ResourceSubType")?.as_str(){
+    "Microsoft:Hyper-V:Virtual Hard Disk"=>{if !same(path,disk){return Err("Unexpected virtual hard disk".into())}safe_file(path)?;disks+=1;}
+    "Microsoft:Hyper-V:Virtual CD/DVD Disk"=>{let i=dvds.iter().position(|x|same(path,x)).ok_or("Unexpected DVD image")?;if seen[i]{return Err("Duplicate DVD image".into())}safe_file(path)?;seen[i]=true;}
+    _=>return Err("External storage attached".into())
+   }
+  }
+  if disks!=1||seen.iter().any(|x|!*x){return Err("Exact VM disk/DVD allocation not verified".into())}
+  let mut disk_drives=0;
+  for r in self.resources(vm,"Msvm_ResourceAllocationSettingData")?{
+   let sub=r.text("ResourceSubType")?.to_ascii_lowercase();
+   if sub=="microsoft:hyper-v:synthetic disk drive"{if r.text("AddressOnParent")?!="0"{return Err("Unexpected disk slot".into())}disk_drives+=1;}
+   if ["gpu","remote fx","remotefx","pciexpress","pci express","fibre channel","physical disk","usb","passthrough"].iter().any(|x|sub.contains(x)){return Err(format!("External device: {sub}"))}
+   if sub.contains("serial")||sub.contains("com port"){for k in ["HostResource","Connection"]{if r.list(k)?.iter().any(|v|!v.is_empty()){return Err("Serial device redirected".into())}}}
+  }
+  if disk_drives!=1{return Err("Exactly one synthetic hard disk drive is required".into())}
+  Ok(())
+ }
+ fn lab_devices(&self,vm:&Obj,disk:&Path,dvds:&[PathBuf])->R<()>{self.verify_storage(vm,disk,dvds)}
+ fn drive_slot(&self,vm:&Obj,sub:&str,slot:&str)->R<Obj>{
+  let mut found=Vec::new();for r in self.resources(vm,"Msvm_ResourceAllocationSettingData")?{
+   if r.text("ResourceSubType")?==sub&&r.text("AddressOnParent")?==slot{found.push(r)}
+  }one(found,"exact SCSI drive slot")
+ }
+ fn dvd(&self,vm:&Obj,slot:&str,path:&Path)->R<()>{
+  const RAS:&str="Msvm_ResourceAllocationSettingData";const STORE:&str="Msvm_StorageAllocationSettingData";
+  const SCSI:&str="Microsoft:Hyper-V:Synthetic SCSI Controller";const D:&str="Microsoft:Hyper-V:Synthetic DVD Drive";const CD:&str="Microsoft:Hyper-V:Virtual CD/DVD Disk";
+  safe_file(path)?;if path.extension().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("iso"))!=Some(true){return Err("DVD requires ISO file".into())}
+  let c=self.resource(vm,RAS,SCSI)?;
+  let mut existing=Vec::new();for r in self.resources(vm,RAS)?{if r.text("ResourceSubType")?==D&&r.text("AddressOnParent")?==slot{existing.push(r)}}
+  let drive=if existing.is_empty(){
+   let d=self.default(RAS,D)?;d.set("Parent",Val::string(&c.path()?)?)?;d.set("AddressOnParent",Val::string(slot)?)?;
+   self.scope.method(&self.svc,"AddResourceSettings",vec![("AffectedConfiguration",Val::string(&self.settings(vm)?.path()?)?),("ResourceSettings",Val::strings(&[d.xml()?])?)])?;
+   self.drive_slot(vm,D,slot)?
+  }else{one(existing,"DVD drive slot")?};
+  if self.scope.get(&drive.text("Parent")?)?.text("InstanceID")?!=c.text("InstanceID")?{return Err("Unexpected DVD controller".into())}
+  let mut old=Vec::new();for r in self.resources(vm,STORE)?{if r.text("ResourceSubType")?==CD&&self.scope.get(&r.text("Parent")?)?.text("InstanceID")?==drive.text("InstanceID")?{old.push(r)}}
+  if old.is_empty(){
+   let r=self.default(STORE,CD)?;r.set("Parent",Val::string(&drive.path()?)?)?;r.set("HostResource",Val::strings(&[path.to_string_lossy().into_owned()])?)?;
+   self.scope.method(&self.svc,"AddResourceSettings",vec![("AffectedConfiguration",Val::string(&self.settings(vm)?.path()?)?),("ResourceSettings",Val::strings(&[r.xml()?])?)])?;
+  }else{
+   let r=one(old,"DVD media")?;if r.list("HostResource")?.iter().any(|s|!s.trim().is_empty()){return Err("DVD already contains media".into())}
+   r.set("HostResource",Val::strings(&[path.to_string_lossy().into_owned()])?)?;self.modify(&[&r])?;
+  }Ok(())
+ }
+ fn boot_source(&self,drive:&Obj)->R<Obj>{
+  let id=format!("{}\\B",drive.text("InstanceID")?);
+  for _ in 0..8{
+   let rows=self.scope.query(&format!("SELECT * FROM Msvm_BootSourceSettingData WHERE InstanceID={}",quote(&id)))?;
+   if !rows.is_empty(){let b=one(rows,"owned firmware boot source")?;if b.num("BootSourceType")?!=1{return Err("Not a firmware drive source".into())}return Ok(b)}
+   thread::sleep(Duration::from_millis(250));
+  }Err("Firmware boot source not yet available. Use Hyper-V Manager to inspect firmware.".into())
+ }
+ fn firmware(&self,vm:&Obj,with_dvd:bool)->R<()>{
+  let disk=self.drive_slot(vm,"Microsoft:Hyper-V:Synthetic Disk Drive","0")?;let b=self.boot_source(&disk)?;
+  let mut refs=Vec::new();let sd=self.settings(vm)?;
+  if !with_dvd{
+   for old in sd.list("BootSourceOrder")?{
+    let o=self.scope.get(&old)?;if o.num("BootSourceType")?==3{refs.push(o.path()?);}
+   }
+  }
+  refs.push(b.path()?); // disk first: blank disk falls through to DVD; reboots use disk
+  if with_dvd{refs.push(self.boot_source(&self.drive_slot(vm,"Microsoft:Hyper-V:Synthetic DVD Drive","1")?)?.path()?);}
+  sd.set("BootSourceOrder",Val::strings(&refs)?)?;
+  self.scope.method(&self.svc,"ModifySystemSettings",vec![("SystemSettings",Val::string(&sd.xml()?)?)])?;
+  let got=self.settings(vm)?.list("BootSourceOrder")?;
+  if got.len()!=refs.len(){return Err("Firmware boot order not verified".into())}
+  for (a,b) in got.iter().zip(refs.iter()){if self.scope.get(a)?.text("InstanceID")?!=self.scope.get(b)?.text("InstanceID")?{return Err("Firmware boot source mismatch".into())}}
+  Ok(())
+ }
+ fn secure_guest(&self,p:&Profile,vm:&Obj)->R<()>{
+  if !self.settings(vm)?.boolean("SecureBootEnabled")?{return Err("Enable Secure Boot in Hyper-V Manager".into())}
+  if p.mode!="win10"{
+   let mut sec=self.resources(vm,"Msvm_SecuritySettingData")?;if sec.is_empty(){sec=vm.related("Msvm_SecuritySettingData")?;}
+   if !one(sec,"security")?.boolean("TpmEnabled")?{return Err("Windows 11: enable TPM for this VM in Hyper-V Manager > Security, then press Start VM. No bypass.".into())}
+  }Ok(())
+ }
+ pub fn prepare_setup(&self,p:&Profile,setup:&crate::install::Setup)->R<()>{
+  let vm=self.require_off(p)?;if p.ready||p.parent.is_some()||p.lab||!p.snapshot.is_empty()||!self.snapshots(p)?.is_empty(){return Err("Setup requires a new owned blank disk".into())}
+  self.verify_storage(&vm,&p.disk(),&[])?;
+  for cls in Self::NET_CLASSES{self.remove(self.resources(&vm,cls)?)?;}
+  for cls in Self::INTEGRATION{let r=one(self.resources(&vm,cls)?,cls)?;r.set("EnabledState",Val::int(3))?;self.modify(&[&r])?;}
+  self.dvd(&vm,"1",&setup.source)?;self.dvd(&vm,"2",&setup.helper)?;
+  self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])
+ }
+ pub fn boot_setup(&self,p:&Profile,setup:&crate::install::Setup)->R<()>{
+  if p.ready||p.maintenance||p.parent.is_some()||p.lab||!self.snapshots(p)?.is_empty(){return Err("Setup profile not ready to boot".into())}
+  self.basic()?;let vm=self.own(p)?;
+  self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])?;
+  for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Installer network adapter present".into())}}
+  for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Installer integration not disabled".into())}}
+  self.secure_guest(p,&vm)?;
+  if vm.num("EnabledState")?==3{self.firmware(&vm,true)?;budget(p.used()?,p.budget)?;self.scope.method(&vm,"RequestStateChange",vec![("RequestedState",Val::int(2))])?;}
+  self.connect(p)
+ }
+ pub fn finish_setup(&self,p:&mut Profile)->R<()>{
+  let vm=self.require_off(p)?;let setup=crate::install::read(p)?;
+  if p.maintenance||p.lab||!p.snapshot.is_empty(){return Err("Setup cannot be finalized".into())}
+  self.verify_storage(&vm,&p.disk(),&[setup.source.clone(),setup.helper.clone()])?;
+  let mut remove=Vec::new();for r in self.resources(&vm,"Msvm_StorageAllocationSettingData")?{
+   let files=r.list("HostResource")?;if r.text("ResourceSubType")?=="Microsoft:Hyper-V:Virtual CD/DVD Disk"&&files.len()==1&&[&setup.source,&setup.helper].iter().any(|x|same(Path::new(&files[0]),x)){remove.push(r)}
+  }if remove.len()!=2{return Err("Both setup media were not verified".into())}self.remove(remove)?;
+  self.verify_storage(&vm,&p.disk(),&[])?;
+  self.firmware(&vm,false)?;
+  p.ready=true;p.save()?;crate::install::finish(p)
+ }
  const NET_CLASSES:[&'static str;3]=["Msvm_EthernetPortAllocationSettingData","Msvm_SyntheticEthernetPortSettingData","Msvm_EmulatedEthernetPortSettingData"];
  const INTEGRATION:[&'static str;2]=["Msvm_GuestServiceInterfaceComponentSettingData","Msvm_KvpExchangeComponentSettingData"];
- pub fn verify_lab(&self,p:&Profile)->R<()>{self.basic()?;let vm=self.own(p)?;self.lab_devices(&vm)?;for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Network adapter still present".into())}}for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Integration not disabled".into())}}if !p.lab||p.snapshot.is_empty()||one(self.snapshots(p)?,"lab checkpoint")?.text("InstanceID")?!=p.snapshot{return Err("Lab checkpoint not verified".into())}if vm.num("EnabledState")?==3{let active=self.active_disk(p)?;let xml=self.disk_info(&active)?;if same(&active,&p.disk())||field(&xml,"Type")?!="4"||!same(Path::new(&field(&xml,"ParentPath")?),&p.disk()){return Err("Isolated writable layer not verified".into())}}Ok(())}
+ pub fn verify_lab(&self,p:&Profile)->R<()>{self.basic()?;let vm=self.own(p)?;let iso=crate::install::check_observer(p)?;
+  let disk=self.resource(&vm,"Msvm_StorageAllocationSettingData","Microsoft:Hyper-V:Virtual Hard Disk")?.list("HostResource")?;
+  if disk.len()!=1{return Err("LAB disk allocation invalid".into())}let path=PathBuf::from(&disk[0]);
+  if !path.parent().map(|x|same(x,&p.folder)).unwrap_or(false)||path.extension().and_then(|s|s.to_str())!=Some("avhdx"){return Err("LAB disk outside owned checkpoint".into())}
+  self.lab_devices(&vm,&path,&[iso])?;for cls in Self::NET_CLASSES{if !self.resources(&vm,cls)?.is_empty(){return Err("Network adapter still present".into())}}for cls in Self::INTEGRATION{if one(self.resources(&vm,cls)?,cls)?.num("EnabledState")?!=3{return Err("Integration not disabled".into())}}if !p.lab||p.snapshot.is_empty()||one(self.snapshots(p)?,"lab checkpoint")?.text("InstanceID")?!=p.snapshot{return Err("Lab checkpoint not verified".into())}if vm.num("EnabledState")?==3{let active=self.active_disk(p)?;let xml=self.disk_info(&active)?;if same(&active,&p.disk())||field(&xml,"Type")?!="4"||!same(Path::new(&field(&xml,"ParentPath")?),&p.disk()){return Err("Isolated writable layer not verified".into())}}Ok(())}
  pub fn start(&self,p:&mut Profile,ram:u64,cpu:u64,net:bool,switch:&str,reset:bool,lab:bool,budget_:u64,cam:bool,mic:bool,files:bool)->R<()>{
   if p.maintenance{return Err("Incomplete maintenance/creation; inspect Hyper-V and files".into())}
+  if crate::install::pending(p)&&!p.ready{
+   if lab{return Err("Finish Windows installation first".into())}
+   return self.boot_setup(p,&crate::install::read(p)?)
+  }
+  self.basic()?; // no host DVD/VHDX mounting and no Enhanced Session redirection
+  if !lab&&(cam||mic||files){return Err("No-host-mount mode uses Basic Session; disable camera, microphone and clipboard/file redirection. No global policy is changed.".into())}
   let vm=self.own(p)?;if vm.num("EnabledState")?!=3{if lab||p.lab{return Err("Power off and reset protected session first".into())}return self.connect(p)}
   if !p.snapshot.is_empty()||p.lab{self.reset(p)?;}
   p.budget=budget_;budget(p.used()?,p.budget)?;p.save()?;
@@ -187,22 +308,21 @@ impl Hv{
   if !self.snapshots(p)?.is_empty()||!same(&self.active_disk(p)?,&p.disk()){return Err("Unexpected external checkpoint or disk".into())}
   if p.fixed{let xml=self.disk_info(&p.disk())?;if field(&xml,"Type")?!="2"||!field(&xml,"ParentPath")?.is_empty(){return Err("Fixed disk verification failed".into())}}
   free(&p.folder,4*GB)?;
-  if p.mode!="win10"{let sd=self.settings(&vm)?;if !sd.boolean("SecureBootEnabled")?{return Err("Enable Secure Boot in Hyper-V".into())}let mut sec=self.resources(&vm,"Msvm_SecuritySettingData")?;if sec.is_empty(){sec=vm.related("Msvm_SecuritySettingData")?;}if !one(sec,"security")?.boolean("TpmEnabled")?{return Err("Enable TPM once in Hyper-V Manager > VM Security".into())}}
+  self.secure_guest(p,&vm)?;
+  self.verify_storage(&vm,&p.disk(),&[])?;
   self.set_resources(p,ram,cpu)?;
   if lab{
    if !p.ready||p.fixed||p.parent.is_some(){return Err("LAB requires a ready own dynamic base (not imported or fixed)".into())}
-   self.lab_devices(&vm)?;if !same(&self.active_disk(p)?,&p.disk()){return Err("Base disk mismatch".into())}
+   self.lab_devices(&vm,&p.disk(),&[])?;if !same(&self.active_disk(p)?,&p.disk()){return Err("Base disk mismatch".into())}
    for cls in Self::NET_CLASSES{self.remove(self.resources(&vm,cls)?)?;}
    for cls in Self::INTEGRATION{let r=one(self.resources(&vm,cls)?,cls)?;r.set("EnabledState",Val::int(3))?;self.modify(&[&r])?;}
-   p.lab=true;p.save()?;self.checkpoint(p)?;self.verify_lab(p)?;
-   p.maintenance=true;p.save()?;crate::media::guest_lab_observer(self,p)?;p.maintenance=false;p.save()?;self.verify_lab(p)?;
+   p.lab=true;p.save()?;self.checkpoint(p)?;
+   p.maintenance=true;p.save()?;let iso=crate::install::observer_iso(p)?;
+   self.dvd(&self.require_off(p)?,"1",&iso)?;p.maintenance=false;p.save()?;self.verify_lab(p)?;
   }else{
    self.network(p,net,switch)?;if p.ready&&reset&&!p.fixed{self.checkpoint(p)?;}
-   // Persist maintenance marker before mounting the guest SOFTWARE hive.
-   // A failed/unloaded hive cannot be silently bypassed.
-   p.maintenance=true;p.save()?;
-   crate::media::guest_policies(self,p,cam,mic,files)?;
-   p.maintenance=false;p.save()?;
+   // Basic Session provides no camera, microphone, clipboard or drive
+   // redirection; do not modify a guest registry hive on the host.
   }
   budget(p.used()?,p.budget)?;self.scope.method(&self.identity(p)?,"RequestStateChange",vec![("RequestedState",Val::int(2))])?;self.connect(p)
  }
@@ -217,8 +337,9 @@ impl Hv{
   let path=self.active_disk(p)?;if !same(&path,&p.disk()){return Err("Base path mismatch".into())}
   let xml=self.disk_info(&path)?;if field(&xml,"Type")?!="3"||!field(&xml,"ParentPath")?.is_empty(){return Err("Not standalone dynamic VHDX".into())}
   let mut n=0;for r in self.scope.query("SELECT * FROM Msvm_StorageAllocationSettingData")?{if r.list("HostResource")?.iter().any(|f|same(Path::new(f),&path)){n+=1}}if n!=1{return Err("Disk allocation not unique".into())}
-  free(&p.folder,4*GB)?;p.maintenance=true;p.save()?;if cleanup{crate::media::clean_components(self,p,&path)?;if !same(&self.active_disk(p)?,&path)||!self.snapshots(p)?.is_empty(){return Err("VM changed during cleanup".into())}}let _attached=crate::media::Attached::open(&path,false,true)?;
-  self.scope.method(&self.scope.one("Msvm_ImageManagementService")?,"CompactVirtualHardDisk",vec![("Path",Val::string(path.to_str().ok_or("disk path")?)?),("Mode",Val::int(0))])?;drop(_attached);p.maintenance=false;p.save()
+  if cleanup{return Err("Run component cleanup inside the trusted guest, then shut it down and use Compact VHDX. Host mounting is disabled.".into())}
+  free(&p.folder,4*GB)?;p.maintenance=true;p.save()?;
+  self.scope.method(&self.scope.one("Msvm_ImageManagementService")?,"CompactVirtualHardDisk",vec![("Path",Val::string(path.to_str().ok_or("disk path")?)?),("Mode",Val::int(3))])?;p.maintenance=false;p.save()
  }
 }
 pub fn same(a:&Path,b:&Path)->bool{a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())}

@@ -10,6 +10,7 @@ fn verify()->io::Result<()>{
 }
 // create_new prevents accidental overwrite; caller created a fresh private
 // session directory, checked paths, and will map ONLY this directory read-only.
+pub fn verified_bytes()->Result<&'static [u8],String>{verify().map_err(|e|e.to_string())?;Ok(CSHARP)}
 pub fn stage(folder:&Path)->io::Result<()>{
     verify()?;
     crate::hyper::safe_dir(folder).map_err(|e|io::Error::new(io::ErrorKind::InvalidInput,e))?;

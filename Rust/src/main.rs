@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.1.6 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.2.0 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -10,6 +10,7 @@ mod lab;
 #[cfg(windows)] mod wmi;
 #[cfg(windows)] mod hyper;
 #[cfg(windows)] mod media;
+#[cfg(windows)] mod install;
 #[cfg(windows)] mod download;
 #[cfg(windows)] mod appearance;
 #[cfg(windows)] mod crypto;
@@ -21,7 +22,7 @@ mod lab;
 mod win {
     use std::{fs, io, mem, os::windows::ffi::{OsStrExt,OsStringExt}, os::windows::fs::MetadataExt, ffi::OsString, path::{Path, PathBuf}, ptr, time::{Instant,SystemTime,UNIX_EPOCH},sync::{Arc,atomic::{AtomicBool,Ordering}}};
     use crate::lab::{self, Entry, Observer};
-    use crate::{hyper::{self,Hv,Profile,GB},media,download,wmi,appearance,dbi,sandbox,native_audit,compat_observer};
+    use crate::{hyper::{self,Hv,Profile,GB},media,install,download,wmi,appearance,dbi,sandbox,native_audit,compat_observer};
     use std::sync::mpsc::{self,Receiver,SyncSender};
     use std::collections::HashMap;
 
@@ -489,24 +490,24 @@ mod win {
     unsafe fn hv_numbers(id:usize,min:u64,max:u64)->Result<u64,String>{let n=input(id).trim().parse::<u64>().map_err(|_|"Enter a valid number".to_owned())?;if n<min||n>max{return Err(format!("Value must be {min}..{max}"))}Ok(n)}
     unsafe fn hv_request(id:usize,h:H)->Result<Option<Request>,String>{
         let t=if matches!((*APP).tab,105|107){(*APP).selected_hv}else{(*APP).tab};let mode=mode(t).to_owned();ensure_group(HYPER);
-        let resource=matches!(id,GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD);
+        let resource=matches!(id,GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET);
         let (ram,cpu,capacity,budget)=if resource{
             let m=memory().map_err(hyper::err)?;
             let ram=hv_numbers(HV_RAM,1,m.total/1048576)?;
-            if matches!(id,GO_BACKEND|GO_LAB)&&!ram_warning(h,ram,m.free/1048576,if t==102{2048}else{4096}){return Ok(None)}
+            if matches!(id,GO_BACKEND|GO_LAB|HV_MEDIA|HV_GET)&&!ram_warning(h,ram,m.free/1048576,if t==102{2048}else{4096}){return Ok(None)}
             let cpu=hv_numbers(HV_CPU,1,std::thread::available_parallelism().map(|n|n.get() as u64).unwrap_or(1))?;
             let capacity=hv_numbers(HV_CAP,if t==102{32}else{64},2048)?*GB;let budget=hv_numbers(HV_BUD,0,16384)?*GB;
             if matches!(id,HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD)&&checked(HV_FIXED)&&budget>0&&budget<capacity+ram*1048576+2*GB{return Err("Fixed disk budget must include capacity + RAM + 2 GiB".into())}(ram,cpu,capacity,budget)
         }else{(2048,2,40*GB,0)};
-        let file_filter=if id==HV_IMPORT{"VHDX (*.vhdx)\0*.vhdx\0\0"}else{"Windows media (*.iso;*.wim;*.esd)\0*.iso;*.wim;*.esd\0\0"};
-        let path=if matches!(id,HV_IMPORT|HV_MEDIA|DBI_SCAN|DBI_BUILD){match choose_file_filter(h,false,if matches!(id,DBI_SCAN|DBI_BUILD){"ISO / WIM\0*.iso;*.wim\0\0"}else{file_filter}){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
-        if matches!(id,HV_EMERGENCY|LAB_EMERGENCY|HV_RESTORE|GO_LAB|HV_READY|HV_GET|HV_COMPACT|CLEAN_BASE){
+        let file_filter=if id==HV_IMPORT{"VHDX (*.vhdx)\0*.vhdx\0\0"}else{"Bootable Windows ISO (*.iso)\0*.iso\0\0"};
+        let path=if matches!(id,HV_IMPORT|HV_MEDIA|DBI_SCAN|DBI_BUILD){match choose_file_filter(h,false,if matches!(id,DBI_SCAN|DBI_BUILD){"WIM (*.wim)\0*.wim\0\0"}else{file_filter}){Some(p)=>Some(p),None=>return Ok(None)}}else{None};
+        if matches!(id,HV_EMERGENCY|LAB_EMERGENCY|HV_RESTORE|GO_LAB|HV_READY|HV_GET|HV_MEDIA|HV_COMPACT|CLEAN_BASE){
             let prompt=match id{
                 HV_EMERGENCY|LAB_EMERGENCY=>tr("Аварийно выключить только выбранную VM? Несохранённые данные гостя будут потеряны.","Аварійно вимкнути лише вибрану VM? Незбережені дані буде втрачено.","Power off only the selected VM? Unsaved guest data will be lost."),
                 HV_RESTORE=>tr("Восстановить собственную контрольную точку? Изменения сеанса будут удалены.","Відновити власну контрольну точку? Зміни сеансу буде видалено.","Restore the owned checkpoint? Session changes will be discarded."),
                 GO_LAB=>tr("Защищённый LAB: сеть и перенаправления отключены, отдельный слой записи. Изоляция не абсолютна. Продолжить?","Захищений LAB: мережу й перенаправлення вимкнено, окремий шар запису. Ізоляція не абсолютна. Продовжити?","Protected LAB: network and redirection disabled, separate write layer. Isolation is not absolute. Continue?"),
-                HV_READY=>tr("Windows настроена и виртуальная машина выключена?","Windows налаштована та VM вимкнена?","Windows setup complete and VM powered off?"),
-                HV_GET=>tr("Загрузить официальный ISO Microsoft и подготовить VHDX? Архивные ссылки могут не работать. Нужен временный запас диска.","Завантажити офіційний ISO Microsoft та підготувати VHDX? Архівні посилання можуть не працювати.","Download Microsoft ISO and create VHDX? Historical links may be unavailable; temporary free space is needed."),
+                HV_READY=>tr("Проверьте winver в госте: установлена нужная Windows, завершена первичная настройка, VM выключена. Отключить установочные DVD и отметить готовой?","Перевірте winver у гості: встановлена потрібна Windows, початкове налаштування завершено, VM вимкнена. Від'єднати DVD та позначити готовою?","Check winver in the guest: correct Windows edition/build, first-run setup complete, VM powered off. Eject setup DVDs and mark ready?"),
+                HV_GET|HV_MEDIA=>tr("Установить Windows внутри новой изолированной VM Hyper-V с загрузочного ISO? Подтверждая, вы выбираете доверенный лицензированный образ и принимаете применимые условия Windows Setup. Разметка только нового VHDX, сеть выключена, на хосте диск не монтируется. Возможно потребуется нажать клавишу загрузки DVD, выбрать редакцию и завершить OOBE в госте.","Встановити Windows у новій ізольованій VM Hyper-V з ISO? Підтверджуючи, ви обираєте довірений ліцензований образ та приймаєте відповідні умови Windows Setup. Розмітка лише нового VHDX, мережа вимкнена, на хості диск не монтується. Можливий вибір редакції та OOBE у гості.","Install Windows inside a new isolated Hyper-V VM from a bootable ISO? By confirming, you select trusted licensed media and accept the applicable Windows Setup terms. Only the new blank VHDX is partitioned; network off, no host mount. The guest may need a DVD boot key, edition selection and OOBE."),
                 CLEAN_BASE=>tr("Очистить хранилище компонентов гостя через DISM и сжать его VHDX?","Очистити сховище компонентів гостя та стиснути VHDX?","Run offline guest component cleanup and compact its VHDX?"),_=>tr("Уплотнить собственный выключенный динамический VHDX?","Ущільнити власний вимкнений динамічний VHDX?","Compact the owned offline dynamic VHDX?")};
             if MessageBoxW(h,wide(prompt).as_ptr(),wide("Windows Sandbox Manager").as_ptr(),0x124)!=6{return Ok(None);}
         }
@@ -518,10 +519,11 @@ mod win {
     unsafe fn set_busy(busy:bool){for id in [GO_BACKEND,GO_LAB,HV_IMPORT,HV_MEDIA,HV_GET,HV_READY,HV_STOP,HV_EMERGENCY,LAB_EMERGENCY,HV_COMPACT,HV_RESTORE,HV_REFRESH,HV_SWITCHES,DBI_SCAN,DBI_BUILD,TOOL_VHDX,TOOL_WIM,TOOL_ESD,CLEAN_BASE]{let h=get(id);if h!=0{EnableWindow(h,(!busy) as i32);}}EnableWindow(get(CANCEL_WORK),(busy&&(*APP).cancel_enabled) as i32);}
     unsafe fn start_worker(h:H,id:usize)->Result<(),String>{
         if (*APP).worker.is_some(){return Err("A VM operation is already in progress".into())}
+        if id==CLEAN_BASE{message(h,tr("Очистка компонентов выполняется только внутри доверенной гостевой Windows. После выключения VM используйте «Сжать VHDX».","Очищення компонентів виконується лише у довіреній гостьовій Windows. Після вимкнення VM використайте «Стиснути VHDX».","Run component cleanup inside the trusted guest. Shut the VM down, then use Compact VHDX."));return Ok(())}
         // Only explicitly requested Hyper-V operations ask for administrator
         // privileges. Normal Sandbox, guest observers, and ordinary UI remain
         // unelevated; no service or global security policy is changed.
-        if !matches!(id,DBI_SCAN|DBI_BUILD|TOOL_VHDX)&&!hyper::elevated_admin(){
+        if !matches!(id,DBI_SCAN|DBI_BUILD|TOOL_VHDX|TOOL_WIM|TOOL_ESD)&&!hyper::elevated_admin(){
             let q=tr("Для управления Hyper-V нужны права администратора. Открыть отдельное окно от администратора? После подтверждения UAC повторите нужную операцию в новом окне. Текущее окно и ваши данные не будут закрыты.","Для керування Hyper-V потрібні права адміністратора. Відкрити окреме вікно від адміністратора? Після підтвердження UAC повторіть дію в новому вікні. Поточне вікно та дані не буде закрито.","Hyper-V management requires administrator privileges. Open a separate elevated window? After the UAC prompt, repeat the operation in the new window. The existing window and its data will stay open.");
             if MessageBoxW(h,wide(q).as_ptr(),wide("Hyper-V").as_ptr(),0x124)==6{
                 let exe=std::env::current_exe().map_err(hyper::err)?;
@@ -532,7 +534,7 @@ mod win {
             return Ok(())
         }
         let req=match hv_request(id,h)?{Some(x)=>x,None=>return Ok(())};let (tx,rx)=mpsc::channel();
-        let cancel=Arc::new(AtomicBool::new(false));(*APP).cancel=Some(cancel.clone());(*APP).cancel_enabled=matches!(id,HV_GET|DBI_SCAN|DBI_BUILD|TOOL_VHDX|TOOL_WIM|TOOL_ESD);
+        let cancel=Arc::new(AtomicBool::new(false));(*APP).cancel=Some(cancel.clone());(*APP).cancel_enabled=matches!(id,HV_GET|HV_MEDIA|DBI_SCAN|DBI_BUILD|TOOL_VHDX|TOOL_WIM|TOOL_ESD);
         (*APP).worker=Some(rx);set_busy(true);text(HV_STATE,"Working…");text(LAB_STATUS,"Hyper-V: working…");text(TOOL_STATUS,"Working…");SetTimer(h,5,100,0);
         std::thread::spawn(move||{let progress=|s:String|{let _=tx.send(WorkerEvent::Progress(s));};
             let select=|items:Vec<media::Choice>|->Result<u32,String>{let (sx,rx)=mpsc::sync_channel(1);tx.send(WorkerEvent::Pick(items,sx)).map_err(hyper::err)?;rx.recv().map_err(hyper::err)?.ok_or("Image selection cancelled".into())};
@@ -541,41 +543,39 @@ mod win {
                 if matches!(id,DBI_SCAN|DBI_BUILD){return dbi::from_media(&req.mode,&req.path.ok_or("Missing WIM/ISO")?,id==DBI_BUILD,&progress,&select,&cancel);}
                 // Fail before downloading another multi-GiB image if a profile
                 // or incomplete preparation already exists. Never overwrite it.
-                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD){hyper::check_new_folder(&req.mode)?;}
-                let _com=if id==TOOL_VHDX{None}else{Some(wmi::Apartment::init()?)};
-                let hv=if id==TOOL_VHDX{None}else{Some(Hv::new()?)};
-                let downloaded=if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){
+                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET){hyper::check_new_folder(&req.mode)?;}
+                let _com=if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){None}else{Some(wmi::Apartment::init()?)};
+                let hv=if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){None}else{Some(Hv::new()?)};
+                if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD){
                     let base=hyper::root()?.parent().ok_or("Data path")?.join("Downloads");fs::create_dir_all(&base).map_err(hyper::err)?;hyper::safe_dir(&base)?;
                     let folder=base.join(hyper::unique());fs::create_dir(&folder).map_err(hyper::err)?;
                     let ext=if id==TOOL_VHDX{"vhdx"}else if id==TOOL_WIM{"wim"}else{"esd"};
                     let path=download::custom(&req.url,&req.hash,ext,&req.mode,&folder,&progress,&cancel)?;
-                    if id==TOOL_VHDX{return Ok(format!("Verified VHDX downloaded. Use Import VHDX after you review it.\n{}",path.display()))}
-                    let _=tx.send(WorkerEvent::CancelEnabled(false));Some(path)
-                }else{None};
+                    return Ok(format!("Verified image downloaded. Use a bootable ISO for installation; VHDX files can be imported, WIM files can be analyzed in Dynamic Base Lab.\n{}",path.display()))
+                }
                 let hv=hv.ok_or("Hyper-V initialization was not completed")?;
                 if id==HV_SWITCHES{let mut switches=Vec::new();for sw in hv.scope.query("SELECT * FROM Msvm_VirtualEthernetSwitch")?{switches.push(sw.text("ElementName")?);}switches.sort();switches.dedup();tx.send(WorkerEvent::Switches(switches)).map_err(hyper::err)?;return Ok(String::new())}
-                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET|TOOL_WIM|TOOL_ESD){
+                if matches!(id,HV_IMPORT|HV_MEDIA|HV_GET){
                     let folder=hyper::folder(&req.mode)?;
                     let result=(||->Result<Profile,String>{
                         if id==HV_IMPORT{media::import(&hv,&req.mode,folder.clone(),req.path.ok_or("Missing VHDX")?,req.budget,req.ram,req.cpu)}
-                        else if id==HV_MEDIA{media::deploy(&hv,&req.mode,folder.clone(),&req.path.ok_or("Missing media")?,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress,&select)}
-                        else if let Some(path)=downloaded{let p=media::deploy(&hv,&req.mode,folder.clone(),&path,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress,&select)?;let _=fs::remove_file(path);Ok(p)}
+                        else if id==HV_MEDIA{install::prepare(&hv,&req.mode,folder.clone(),&req.path.ok_or("Missing ISO")?,req.capacity,req.budget,req.fixed,req.ram,req.cpu,false,&progress,&cancel)}
                         else{
                           // Keep the temporary download outside the VM folder so
                           // the VM budget does not include the installer.
                           let base=hyper::root()?.parent().ok_or("Data path")?.join("Downloads");fs::create_dir_all(&base).map_err(hyper::err)?;hyper::safe_dir(&base)?;
                           let d=base.join(hyper::unique());fs::create_dir(&d).map_err(hyper::err)?;
-                          let iso=download::get(&req.mode,&d,&progress,&cancel)?;let _=tx.send(WorkerEvent::CancelEnabled(false));
-                          let p=media::deploy(&hv,&req.mode,folder.clone(),&iso,req.capacity,req.budget,req.fixed,req.ram,req.cpu,&progress,&select)?;let _=fs::remove_file(iso);Ok(p)
+                          let iso=download::get(&req.mode,&d,&progress,&cancel)?;
+                          install::prepare(&hv,&req.mode,folder.clone(),&iso,req.capacity,req.budget,req.fixed,req.ram,req.cpu,true,&progress,&cancel)
                         }
                     })();
                     let p=result.map_err(|e|format!("{e} | New files/logs: {}",folder.display()))?;
-                    return Ok(format!("{}: VHDX ready. Start, finish setup, power off, then mark ready.",p.name()))
+                    return Ok(if id==HV_IMPORT{format!("{}: VHDX imported. Start, finish setup, power off, then mark ready.",p.name())}else{format!("{}: Windows Setup started INSIDE Hyper-V. Press a key at the DVD boot prompt if shown, complete any edition/OOBE screens, verify winver, shut down, then mark ready. To stop setup, use emergency power off of this VM.",p.name())})
                 }
                 let mut p=Profile::load(&req.mode)?;
                 match id{
-                    GO_BACKEND|GO_LAB=>{progress("Validating VM, resources and isolation…".into());hv.start(&mut p,req.ram,req.cpu,req.net,&req.switch,req.reset,id==GO_LAB,req.budget,req.cam,req.mic,req.files)?;Ok("VM start requested; VMConnect opened".into())},
-                    HV_READY=>{if !hv.off(&p)?||p.maintenance||p.lab{return Err("VM not safely powered off".into())}p.ready=true;p.save()?;Ok("Profile marked ready after user confirmation".into())},
+                    GO_BACKEND|GO_LAB=>{progress("Validating VM, resources and isolation…".into());hv.start(&mut p,req.ram,req.cpu,req.net,&req.switch,req.reset,id==GO_LAB,req.budget,req.cam,req.mic,req.files)?;Ok(if id==GO_LAB{"Protected VM started. Inside guest open the read-only Observer DVD and run Observer.exe --guest-lab (then Start watching)."}else{"VM start requested; VMConnect opened"}.into())},
+                    HV_READY=>{if !hv.off(&p)?||p.maintenance||p.lab{return Err("VM not safely powered off".into())}if install::pending(&p){hv.finish_setup(&mut p)?;}else{p.ready=true;p.save()?;}Ok("Profile marked ready; setup DVDs detached when present".into())},
                     HV_STOP=>{hv.stop(&p,false)?;Ok("Guest shutdown requested".into())},
                     HV_EMERGENCY|LAB_EMERGENCY=>{hv.stop(&p,true)?;Ok("Emergency power off confirmed".into())},
                     HV_RESTORE=>{hv.reset(&mut p)?;Ok("Checkpoint restore completed".into())},
@@ -601,7 +601,7 @@ mod win {
             WorkerEvent::Done(res,origin)=>{(*APP).worker=None;(*APP).cancel=None;(*APP).cancel_enabled=false;KillTimer(h,5);set_busy(false);
                 
                 match res{Ok(s)=>{if !s.is_empty(){text(HV_STATE,&s);text(LAB_STATUS,&s);text(TOOL_STATUS,&s);if matches!(origin,DBI_SCAN|DBI_BUILD|TOOL_VHDX){message(h,&s);}}},Err(e)=>{text(HV_STATE,&e);text(LAB_STATUS,&e);text(TOOL_STATUS,&e);message(h,&e);}}
-                if matches!(origin,GO_BACKEND|GO_LAB)&&!(*APP).budget_watch{(*APP).budget_watch=true;SetTimer(h,6,4000,0);}
+                if matches!(origin,GO_BACKEND|GO_LAB|HV_GET|HV_MEDIA)&&!(*APP).budget_watch{(*APP).budget_watch=true;SetTimer(h,6,4000,0);}
             },WorkerEvent::Monitor(_)=>{}
         }}
     }
@@ -610,7 +610,7 @@ mod win {
         if (*APP).worker.is_some(){return;}let folder=match hyper::root(){Ok(p)=>p,Err(_)=>return};if !folder.exists(){KillTimer(h,6);(*APP).budget_watch=false;return;}
         let (tx,rx)=mpsc::channel();(*APP).monitor=Some(rx);
         std::thread::spawn(move||{
-            let result=(||->Result<(bool,String),String>{let _lock=hyper::lock()?;let mut profiles=Vec::new();for mode in ["win10","win11","win11-21h2"]{if let Ok(p)=Profile::load(mode){if p.lab||p.budget!=0||!p.snapshot.is_empty(){profiles.push(p)}}}
+            let result=(||->Result<(bool,String),String>{let _lock=hyper::lock()?;let mut profiles=Vec::new();for mode in ["win10","win11","win11-21h2"]{if let Ok(p)=Profile::load(mode){if p.lab||p.budget!=0||!p.snapshot.is_empty()||install::pending(&p){profiles.push(p)}}}
                 if profiles.is_empty(){return Ok((false,String::new()))}
                 let _com=wmi::Apartment::init()?;let hv=Hv::new()?;let mut active=false;
                 for mut p in profiles{
@@ -620,7 +620,8 @@ mod win {
                     }
                     active=true;
                     if p.lab{if let Err(e)=hv.verify_lab(&p){hv.stop(&p,true)?;return Ok((true,format!("LAB isolation check failed; emergency power off confirmed: {e}")))}}
-                    if p.budget!=0{match p.used().and_then(|used|hyper::budget(used,p.budget)){Err(e)=>{hv.stop(&p,p.lab)?;return Ok((true,format!("Host budget/visibility threshold: shutdown requested for {}: {e}",p.mode)))},Ok(())=>{}}}
+                    if install::pending(&p)&&hyper::free(&p.folder,2*GB).is_err(){hv.stop(&p,true)?;return Ok((true,"Installation VM stopped: low host free space. Incomplete files preserved.".into()))}
+                    if p.budget!=0{match p.used().and_then(|used|hyper::budget(used,p.budget)){Err(e)=>{hv.stop(&p,p.lab||install::pending(&p))?;return Ok((true,format!("Host budget/visibility threshold: shutdown requested for {}: {e}",p.mode)))},Ok(())=>{}}}
                 }
                 Ok((active,String::new()))
             })();let _=tx.send(WorkerEvent::Monitor(result));
@@ -639,7 +640,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..7{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*60,230,49);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.1.6 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.2.0 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -673,6 +674,7 @@ mod win {
         add("BUTTON","",HV_MIC,HYPER,WS_TABSTOP|3,491,324,195,29);add("BUTTON","",HV_CLIP,HYPER,WS_TABSTOP|3,694,324,274,29);
         add("BUTTON","",HV_RESET,HYPER,WS_TABSTOP|3,286,354,682,29);
         SendMessageW(get(HV_RESET),BM_SETCHECK,1,0);
+        for id in [HV_CAM,HV_MIC,HV_CLIP]{EnableWindow(get(id),0);}
         add("STATIC","",HV_STATE,HYPER,0,286,386,682,34);
         for (id,x,y,w) in [(GO_BACKEND,286,423,330),(HV_STOP,626,423,342),(HV_GET,286,469,218),(HV_IMPORT,514,469,218),(HV_MEDIA,742,469,226),(HV_READY,286,515,218),(HV_RESTORE,514,515,218),(HV_COMPACT,742,515,226),(HV_EMERGENCY,286,561,218),(HV_MANAGER,514,561,218),(HV_REFRESH,742,561,226)]{add("BUTTON","",id,HYPER,WS_TABSTOP|OWNER,x,y,w,40);}
 
@@ -735,9 +737,9 @@ mod win {
             (281,tr("ОЗУ, МБ","ОЗП, МБ","RAM, MB")),(283,tr("Ёмкость, ГиБ","Ємність, ГіБ","Capacity, GiB")),(284,tr("Бюджет, ГиБ (0=нет)","Бюджет, ГіБ (0=ні)","Host budget, GiB (0=off)")),
             (HV_CAM,tr("Камера","Камера","Camera")),(HV_MIC,tr("Микрофон","Мікрофон","Microphone")),(HV_CLIP,tr("Файлы / буфер","Файли / буфер","Files / clipboard")),(HV_SWITCHES,tr("Коммутаторы","Комутатори","Switches")),
             (REM_WINDOW,tr("Запоминать окно","Запам’ятати вікно","Remember window")),(REM_SYSTEM,tr("Запоминать систему","Запам’ятати систему","Remember OS")),(OPEN_DATA,tr("Папка данных","Папка даних","Data folder")),(COPY_DIAG,tr("Копировать диагностику","Копіювати діагностику","Copy diagnostics")),
-            (TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("WIM → VHDX","WIM → VHDX","WIM → VHDX")),(TOOL_ESD,tr("ESD → VHDX","ESD → VHDX","ESD → VHDX")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(CANCEL_WORK,tr("Отменить загрузку / анализ","Скасувати завантаження / аналіз","Cancel download / analysis")),(LAB_COMMAND,tr("Инструкция аудита","Інструкція аудиту","Audit instructions")),
+            (TOOL_VHDX,tr("Скачать VHDX","Завантажити VHDX","Download VHDX")),(TOOL_WIM,tr("Скачать WIM","Завантажити WIM","Download WIM")),(TOOL_ESD,tr("Скачать ESD","Завантажити ESD","Download ESD")),(DBI_SCAN,tr("Dynamic Base: анализ","Dynamic Base: аналіз","Dynamic Base: analyze")),(DBI_BUILD,tr("Dynamic Base: создать ≤3 ГиБ","Dynamic Base: створити ≤3 ГіБ","Dynamic Base: build ≤3 GiB")),(CLEAN_BASE,tr("Очистить и сжать базу","Очистити й стиснути базу","Clean and compact base")),(CANCEL_WORK,tr("Отменить загрузку / анализ","Скасувати завантаження / аналіз","Cancel download / analysis")),(LAB_COMMAND,tr("Инструкция аудита","Інструкція аудиту","Audit instructions")),
             (HV_FIXED,tr("Фиксированный VHDX","Фіксований VHDX","Fixed VHDX")),(HV_NET,tr("Интернет","Інтернет","Network")),(HV_RESET,tr("Сброс изменений при следующем запуске","Скидання змін при наступному запуску","Reset session changes on next start")),
-            (HV_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(HV_MEDIA,tr("Из ISO/WIM/ESD","З ISO/WIM/ESD","From ISO/WIM/ESD")),(HV_GET,tr("Получить ISO → VHDX","Отримати ISO → VHDX","Get ISO → VHDX")),(HV_READY,tr("Настройка завершена","Налаштування завершено","Setup complete")),
+            (HV_IMPORT,tr("Импорт VHDX","Імпорт VHDX","Import VHDX")),(HV_MEDIA,tr("Установка из ISO","Встановлення з ISO","Install from ISO")),(HV_GET,tr("Автоустановка ISO","Автовстановлення ISO","Auto-install ISO")),(HV_READY,tr("Настройка завершена","Налаштування завершено","Setup complete")),
             (HV_RESTORE,tr("Сброс сеанса","Скинути сеанс","Reset session")),(HV_COMPACT,tr("Сжать VHDX","Стиснути VHDX","Compact VHDX")),(HV_STOP,tr("Выключить VM","Вимкнути VM","Shut down VM")),(HV_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(LAB_EMERGENCY,tr("Срочное выключение","Термінове вимкнення","Emergency power off")),(HV_MANAGER,tr("Hyper-V Manager","Hyper-V Manager","Hyper-V Manager")),(HV_REFRESH,tr("Обновить статус","Оновити статус","Refresh status")),
         ]{text(id,label);}
         for i in 0..3{text(LIGHT+i,quality_name(i));}
@@ -763,7 +765,7 @@ mod win {
             LAB=>tr("C# Observer внутри гостя • Rust и штатный аудит как альтернативы; импорт XML/TSV.","C# Observer у гості • Rust та штатний аудит як альтернативи; імпорт XML/TSV.","C# observer inside guest • Rust observer and Windows audit alternatives; XML/TSV import."),
             GUEST=>tr("Выберите папку в госте. Журнал не определяет вирусы. Автоотключение гостя — опционально, возможны пропуски.","Виберіть папку в гості. Журнал не визначає віруси та не вимикає VM. Можливі пропуски.","Choose a guest folder. Notifications do not detect malware. Optional guest-only shutdown is best effort."),
             TOOLS=>tr("Загрузка проверенных образов, Dynamic Base Lab, очистка базы. Цель — последняя выбранная Windows 10/11.","Завантаження перевірених образів, Dynamic Base Lab, очищення бази. Ціль — остання вибрана Windows 10/11.","Verified image downloads, Dynamic Base Lab, base cleanup. Target is the last selected Windows 10/11."),
-            _=>tr("Hyper-V: запуск от администратора. Политики устройств применяются в госте. Бюджет — порог, не квота.","Hyper-V: запуск від адміністратора. Політики пристроїв у гості. Бюджет — поріг, не квота.","Hyper-V: administrator required. Device policies are guest-side. Budget is monitored, not a hard quota."),
+            _=>tr("Hyper-V: установка внутри VM, VHDX не монтируется на хосте. Basic Session. Бюджет — порог, не квота.","Hyper-V: встановлення у VM, VHDX не монтується на хості. Basic Session. Бюджет — поріг, не квота.","Hyper-V: guest-only installation, no host VHDX mount. Basic Session. Budget is monitored, not a hard quota."),
         });
         if matches!(group,TOOLS|LAB){text(TITLE,&format!("{} • {}",name(tab),name((*APP).selected_hv)));}
         for i in LIGHT..=BEAUTIFUL{EnableWindow(get(i),(*APP).glass as i32);}
@@ -918,7 +920,7 @@ mod win {
                         GO_NATIVE=>launch_native(h),LAB_NATIVE=>launch_lab(h,true),LAB_AUDIT=>launch_windows_audit(h,None),LAB_OPEN_LOGS=>open_guest_logs(h,false),LAB_DISK=>open_guest_logs(h,true),LAB_LEGACY=>launch_lab(h,false),LAB_RUN_APP=>{if let Some(p)=choose_file_filter(h,false,"Executable (*.exe)\0*.exe\0\0"){launch_windows_audit(h,Some(p))}else{Ok(())}},G_APP=>guest_launch_app(h,false),LAB_IMPORT=>import_log(h),
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.1.6\n{}\nProfiles: {}",input(HOST),hyper::root().map(|p|p.display().to_string()).unwrap_or_default());copy_clip(h,&diag)},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.2.0\n{}\nProfiles: {}",input(HOST),hyper::root().map(|p|p.display().to_string()).unwrap_or_default());copy_clip(h,&diag)},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         HV_MANAGER=>hyper::sys("virtmgmt.msc").map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|launch(h,&p,"")),
@@ -955,7 +957,7 @@ mod win {
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*60.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.1.6 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.2.0 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -985,6 +987,6 @@ mod win {
     }
 }
 #[cfg(windows)]
-fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!lab::self_test()||!sandbox::self_test()||!native_audit::self_test()||!compat_observer::self_test()||!media::self_test()||!hyper::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
+fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!lab::self_test()||!sandbox::self_test()||!native_audit::self_test()||!compat_observer::self_test()||!media::self_test()||!install::self_test()||!hyper::self_test()||!download::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
     if let Err(e)=&result{let _=std::fs::write(std::env::temp_dir().join("wsm-rust-self-test.txt"),e);}
     std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"||a=="--guest-lab-auto"||a=="--guest-lab-app"),args.iter().any(|a|a=="--ui-smoke-test"),args.iter().any(|a|a=="--guest-lab-auto"),args.iter().any(|a|a=="--guest-lab-app"));}}
