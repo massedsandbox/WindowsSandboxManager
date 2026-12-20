@@ -41,7 +41,7 @@ pub fn public_fetch(mode:&str,report:&dyn Fn(String),cancel:&AtomicBool)->R<(Opt
 }
 fn folder()->R<PathBuf>{Ok(hyper::root()?.parent().ok_or("Missing catalog parent")?.join("ImageCatalog"))}
 fn validate(url:&str,hash:&str)->R<Entry>{
- if url.len()>4096||url.contains('?')||url.chars().any(|c|c.is_control()){return Err("Saved catalog URLs must be stable HTTPS URLs without query credentials. Use Tools for a temporary signed URL.".into())}
+ if url.len()>4096||url.contains('?')||url.chars().any(|c|c.is_control()){return Err("Saved catalog sources must be stable HTTPS or public MEGA file links, without query credentials.".into())}
  download::validate_custom(url,hash)?;
  Ok(Entry{url:url.to_owned(),hash:hash.to_ascii_lowercase()})
 }
@@ -104,6 +104,9 @@ pub fn self_test()->bool{
  let hash="A".repeat(64);let url="https://example.com/own.vhdx";let data=format!("WSM-IMAGE-CATALOG-1\nwin10\n{url}\n{hash}\n");
  let sample=format!("WSM-PUBLIC-CATALOG-1\nwin10\nx64\n2\nready\n2097152\n{url}\n{hash}\n");
  let missing="WSM-PUBLIC-CATALOG-1\nwin10\nx64\n2\nunavailable\n";
- let valid=public_decode("win10",&sample).map(|e|e.map(|p|p.bytes))==Ok(Some(2097152))&&public_decode("win10",missing)==Ok(None)&&public_decode("win11",&sample).is_err()&&public_decode("win10",&sample.replace("2097152","0")).is_err()&&public_decode("win10",&sample.replace("x64","arm64")).is_err()&&public_decode("win10",&sample.replace("https://","http://")).is_err()&&public_decode("win10",&format!("{missing}unexpected")).is_err();
+ let mega_url=format!("https://mega.nz/file/Abcdef_1#{}","A".repeat(43));
+ let mega_sample=sample.replace(url,&mega_url);
+ let mega_ok=public_decode("win10",&mega_sample).map(|x|x.map(|e|e.entry.url))==Ok(Some(mega_url.clone()))&&public_decode("win10",&mega_sample.replace("/file/","/folder/")).is_err()&&public_decode("win10",&mega_sample.replace("https://","http://")).is_err();
+ let valid=mega_ok&&public_decode("win10",&sample).map(|e|e.map(|p|p.bytes))==Ok(Some(2097152))&&public_decode("win10",missing)==Ok(None)&&public_decode("win11",&sample).is_err()&&public_decode("win10",&sample.replace("2097152","0")).is_err()&&public_decode("win10",&sample.replace("x64","arm64")).is_err()&&public_decode("win10",&sample.replace("https://","http://")).is_err()&&public_decode("win10",&format!("{missing}unexpected")).is_err();
  valid&&decode("win10",&data).map(|x|x.hash)==Ok(hash.to_ascii_lowercase())&&decode("win11",&data).is_err()&&validate("http://example.com/x",&hash).is_err()&&validate("https://example.com/file?token=x",&hash).is_err()&&validate(url,"bad").is_err()&&filename("../win10").is_err()
 }

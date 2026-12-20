@@ -1,4 +1,4 @@
-Windows Sandbox Manager 3.3.0-rc.10 Rust — standalone Win32 application
+Windows Sandbox Manager 3.3.0-rc.11 Rust — standalone Win32 application
 Run WindowsSandboxManagerRust.exe. No backend, compiler or PowerShell required.
 Hyper-V operations request explicit UAC elevation only when required. The normal
 Sandbox path does not require Hyper-V management WMI or elevate the launcher.
@@ -71,3 +71,5 @@ RC8: Setup firmware selects verified installer DVD slot 1 first, disk second, ne
 RC9: WSM Image Catalog is a lazy-loaded eighth tab with independent local per-edition HTTPS URL and SHA-256, download-and-prepare, download-only, import, and official ISO setup. No bundled or hosted Windows VHDX; public catalog/images.json contains metadata and official ISO references only. Stable saved URLs reject query credentials. Reuse a previously downloaded app-owned VHDX only after checking its complete SHA-256, then move the file into a new approved profile without copying. Export a ready, powered-off, standalone owned base with no checkpoint/parent/maintenance state to a new user-selected VHDX, streaming SHA-256 in 1 MiB chunks, cancellation, free-space reserve and no source modifications or auto upload. Export is an explicit additional copy and can include guest personal data. Host disk isolation unchanged; no physical Hyper-V test. C# unchanged.
 
 RC10: Get VHDX from website reads an on-demand bounded public manifest and falls back to the repository if Pages is unavailable. No image currently published. Exact edition, size, SHA-256 checks; no host disk mounting.
+
+RC11: Native public MEGA file links, AES-CTR and SHA-256 validation, limited within-job resume, no background downloader; live transfers require verification.

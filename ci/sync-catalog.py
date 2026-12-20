@@ -1,5 +1,6 @@
 """Generate the tiny launcher manifest from public catalog metadata."""
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -29,11 +30,17 @@ def main():
         else:
             url, size, sha = image["url"], image["bytes"], image["sha256"]
             parsed = urlsplit(url)
-            if (not url.startswith("https://") or not re.fullmatch(r"[A-Za-z0-9.-]+", parsed.netloc)
-                    or "." not in parsed.netloc or not parsed.path or "?" in url
-                    or "#" in url or "\\" in url or any(ord(c) < 33 or ord(c) > 126 for c in url)
-                    or len(url) > 4096):
-                raise ValueError("Use a stable direct HTTPS DNS URL without credentials or query")
+            mega = re.fullmatch(r"https://mega(?:\.nz|\.co\.nz)/file/[A-Za-z0-9_-]{8}#([A-Za-z0-9_-]{43})", url)
+            if mega:
+                key = mega.group(1)
+                if base64.urlsafe_b64encode(base64.urlsafe_b64decode(key + "=")).decode().rstrip("=") != key:
+                    raise ValueError("Noncanonical MEGA public file key")
+            elif ("#" in url or "?" in url or not url.startswith("https://")
+                  or not re.fullmatch(r"[A-Za-z0-9.-]+", parsed.netloc)
+                  or "." not in parsed.netloc or not parsed.path or "\\" in url
+                  or any(ord(c) < 33 or ord(c) > 126 for c in url) or len(url) > 4096
+                  or parsed.netloc.lower() in ("mega.nz", "mega.co.nz")):
+                raise ValueError("Use direct HTTPS or a public MEGA single-file link; no credentials or query")
             if type(size) is not int or not 1024**2 <= size <= 128*GIB or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
                 raise ValueError("Invalid byte count or SHA-256")
             fields.extend(["ready", str(size), url, sha.lower()])

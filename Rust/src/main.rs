@@ -1,4 +1,4 @@
-// Windows Sandbox Manager 3.3.0-rc.10 — native UI and Sandbox LAB migration.
+// Windows Sandbox Manager 3.3.0-rc.11 — native UI and Sandbox LAB migration.
 // No external crates. Native Win32 controls, GDI glass styling, short tab animation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -12,6 +12,7 @@ mod lab;
 #[cfg(windows)] mod media;
 #[cfg(windows)] mod install;
 #[cfg(windows)] mod download;
+#[cfg(windows)] mod mega;
 #[cfg(windows)] mod catalog;
 #[cfg(windows)] mod appearance;
 #[cfg(windows)] mod crypto;
@@ -24,7 +25,7 @@ mod lab;
 mod win {
     use std::{fs, io, mem, os::windows::ffi::{OsStrExt,OsStringExt}, os::windows::fs::MetadataExt, ffi::OsString, path::{Path, PathBuf}, ptr, time::{Instant,SystemTime,UNIX_EPOCH},sync::{Arc,atomic::{AtomicBool,Ordering}}};
     use crate::lab::{self, Entry, Observer};
-    use crate::{hyper::{self,Hv,Profile,GB},media,install,download,catalog,wmi,appearance,dbi,sandbox,native_audit,compat_observer};
+    use crate::{hyper::{self,Hv,Profile,GB},media,install,download,mega,catalog,wmi,appearance,dbi,sandbox,native_audit,compat_observer};
     use std::sync::mpsc::{self,Receiver,SyncSender};
     use std::collections::HashMap;
 
@@ -519,7 +520,7 @@ mod win {
             let prompt=format!("{}\n\n{prompt}",name(t));if MessageBoxW(h,wide(&prompt).as_ptr(),wide("Windows Sandbox Manager").as_ptr(),0x124)!=6{return Ok(None);}
         }
         let (url_id,hash_id)=if (*APP).tab==108{(CAT_URL,CAT_HASH)}else{(TOOL_URL,TOOL_HASH)};let url=input(url_id).trim().to_owned();let hash=input(hash_id).trim().to_owned();
-        if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD|TOOL_PREP_VHDX){download::validate_custom(&url,&hash)?;let prompt=if id==TOOL_PREP_VHDX{tr("Загрузить проверенный VHDX и подготовить новую VM без ISO? Нужен доверенный лицензированный образ x64 для Hyper-V Gen 2 и SHA-256 издателя. VM не будет автоматически запущена; проверьте Windows в госте без сети.","Завантажити перевірений VHDX та підготувати нову VM без ISO? Потрібен довірений ліцензований x64 образ Hyper-V Gen 2 і SHA-256 видавця. VM не буде автоматично запущено.","Download a trusted licensed Gen 2 x64 VHDX, verify publisher SHA-256 and prepare a new VM without ISO? The VM will remain off; verify Windows in the guest without networking.")}else{tr("Скачать образ по HTTPS и проверить SHA-256 издателя? Используйте только доверенные лицензированные образы.","Завантажити образ через HTTPS та перевірити SHA-256 видавця? Використовуйте лише довірені ліцензовані образи.","Download this image from a trusted licensed HTTPS publisher and verify SHA-256?")};if MessageBoxW(h,wide(&format!("{}\n\n{}\n\n{prompt}",name(t),url)).as_ptr(),wide("Download").as_ptr(),0x124)!=6{return Ok(None);}}
+        if matches!(id,TOOL_VHDX|TOOL_WIM|TOOL_ESD|TOOL_PREP_VHDX){download::validate_custom(&url,&hash)?;if mega::is_url(&url)&&matches!(id,TOOL_WIM|TOOL_ESD){return Err("MEGA is supported for VHDX only".into())}let prompt=if id==TOOL_PREP_VHDX{tr("Загрузить проверенный VHDX и подготовить новую VM без ISO? Нужен доверенный лицензированный образ x64 для Hyper-V Gen 2 и SHA-256 издателя. VM не будет автоматически запущена; проверьте Windows в госте без сети.","Завантажити перевірений VHDX та підготувати нову VM без ISO? Потрібен довірений ліцензований x64 образ Hyper-V Gen 2 і SHA-256 видавця. VM не буде автоматично запущено.","Download a trusted licensed Gen 2 x64 VHDX, verify publisher SHA-256 and prepare a new VM without ISO? The VM will remain off; verify Windows in the guest without networking.")}else{tr("Скачать образ по HTTPS/MEGA и проверить SHA-256 издателя? Используйте только доверенные лицензированные образы.","Завантажити образ через HTTPS/MEGA та перевірити SHA-256 видавця? Використовуйте лише довірені ліцензовані образи.","Download this image from a trusted licensed HTTPS/MEGA publisher and verify SHA-256?")};if MessageBoxW(h,wide(&format!("{}\n\n{}\n\n{prompt}",name(t),if mega::is_url(&url){"MEGA (public file link)"}else{&url})).as_ptr(),wide("Download").as_ptr(),0x124)!=6{return Ok(None);}}
         if matches!(id,GO_BACKEND)&& (checked(HV_CAM)||checked(HV_MIC)||checked(HV_CLIP))&&MessageBoxW(h,wide("Device redirection reduces isolation. Enable it only for a trusted normal VM, never malware testing. Continue?").as_ptr(),wide("Hyper-V").as_ptr(),0x124)!=6{return Ok(None);}
         let expected=(*APP).public_entry.as_ref().filter(|(target,e)|*target==t&&e.entry.url==url&&e.entry.hash.eq_ignore_ascii_case(&hash)).map(|(_,e)|e.bytes).unwrap_or(0);
         Ok(Some(Request{mode,ram,cpu,capacity,budget,net:checked(HV_NET),switch:input(HV_SWITCH),reset:checked(HV_RESET),fixed:checked(HV_FIXED),path,cam:checked(HV_CAM),mic:checked(HV_MIC),files:checked(HV_CLIP),url,hash,expected}))
@@ -730,7 +731,7 @@ mod win {
                     let target=(*APP).operation_target;
                     if let Some(e)=entry{
                         text(CAT_URL,&e.entry.url);text(CAT_HASH,&e.entry.hash);
-                        let s=format!("{} • {:.2} GiB • SHA-256 • {}",source,e.bytes as f64/GB as f64,tr("Образ доступен","Образ доступний","Image available"));
+                        let s=format!("{} • {} • {:.2} GiB • SHA-256 • {}",source,if mega::is_url(&e.entry.url){"MEGA"}else{"HTTPS"},e.bytes as f64/GB as f64,tr("Образ доступен","Образ доступний","Image available"));
                         text(CAT_STATE,&s);operation_status(s);(*APP).public_entry=Some((target,e));
                     }else{
                         let s=format!("{source}: {}",tr("VHDX ещё не опубликован. Можно создать образ из ISO или импортировать свой.","VHDX ще не опубліковано. Можна створити образ з ISO або імпортувати свій.","VHDX not published yet. Create from ISO or import your own."));
@@ -782,7 +783,7 @@ mod win {
     unsafe fn initialise(){
         if !(*APP).guest{for i in 0..8{add("BUTTON",name(TAB_FIRST+i),TAB_FIRST+i,ALL,WS_TABSTOP|OWNER,18,108+i as i32*51,230,43);}}
         add("STATIC","Sandbox Manager",250,ALL|GUEST,0,76,23,179,31);
-        add("STATIC","v3.3.0-rc.10 • Rust",251,ALL|GUEST,0,76,55,177,27);
+        add("STATIC","v3.3.0-rc.11 • Rust",251,ALL|GUEST,0,76,55,177,27);
         add("STATIC","",HOST,ALL|GUEST,0,286,29,540,33);
         add("BUTTON","",MEM_REFRESH,ALL,WS_TABSTOP|OWNER,830,25,138,35);
         add("STATIC","",TITLE,ALL|GUEST,0,286,85,682,50);
@@ -848,7 +849,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         add("BUTTON","",OPEN_DATA,SETTINGS,WS_TABSTOP|OWNER,286,570,218,37);add("BUTTON","",COPY_DIAG,SETTINGS,WS_TABSTOP|OWNER,514,570,218,37);add("BUTTON","GitHub",GITHUB,SETTINGS,WS_TABSTOP|OWNER,742,570,226,37);
         SendMessageW(get(REM_WINDOW),BM_SETCHECK,(*APP).remember_window as W,0);SendMessageW(get(REM_SYSTEM),BM_SETCHECK,(*APP).remember_system as W,0);
         for (id,on) in [(GLASS,(*APP).glass),(ANIM,(*APP).animated),(HOVER,(*APP).hover_anim),(WINTER,(*APP).winter),(SNOW,(*APP).snow)]{SendMessageW(get(id),BM_SETCHECK,on as W,0);}
-},TOOLS=>{        add("STATIC","HTTPS URL",315,TOOLS,0,286,209,680,23);add("EDIT","",TOOL_URL,TOOLS,WS_TABSTOP|WS_BORDER,286,234,682,32);
+},TOOLS=>{        add("STATIC","HTTPS / MEGA (VHDX)",315,TOOLS,0,286,209,680,23);add("EDIT","",TOOL_URL,TOOLS,WS_TABSTOP|WS_BORDER,286,234,682,32);
         add("STATIC","SHA-256",316,TOOLS,0,286,271,680,22);add("EDIT","",TOOL_HASH,TOOLS,WS_TABSTOP|WS_BORDER,286,295,682,32);
         for (id,x,w) in [(TOOL_VHDX,286,218),(TOOL_WIM,514,218),(TOOL_ESD,742,226)]{add("BUTTON","",id,TOOLS,WS_TABSTOP|OWNER,x,336,w,39);}
         add("BUTTON","",DBI_SCAN,TOOLS,WS_TABSTOP|OWNER,286,385,330,39);add("BUTTON","",DBI_BUILD,TOOLS,WS_TABSTOP|OWNER,626,385,342,39);
@@ -857,7 +858,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
 },CATALOG=>{
         for (id,x,w) in [(CAT_WIN10,286,218),(CAT_WIN11,514,218),(CAT_21H2,742,226)]{add("BUTTON","",id,CATALOG,WS_TABSTOP|OWNER,x,209,w,38);}
         add("STATIC","",CAT_STATE,CATALOG,0,286,254,682,48);
-        add("STATIC","HTTPS URL",346,CATALOG,0,286,309,682,21);
+        add("STATIC","HTTPS / MEGA URL",346,CATALOG,0,286,309,682,21);
         add("EDIT","",CAT_URL,CATALOG,WS_TABSTOP|WS_BORDER,286,333,682,31);
         add("STATIC","SHA-256",347,CATALOG,0,286,371,682,21);
         add("EDIT","",CAT_HASH,CATALOG,WS_TABSTOP|WS_BORDER,286,395,682,31);
@@ -929,7 +930,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         (*APP).catalog_mode=target;(*APP).public_entry=None;
         match catalog::load(mode(target)){
             Ok(Some(e))=>{text(CAT_URL,&e.url);text(CAT_HASH,&e.hash);text(CAT_STATE,tr("Свой источник сохранён • SHA-256 проверится при скачивании.","Власне джерело збережено • SHA-256 перевіриться при завантаженні.","Custom source saved • SHA-256 verified on download."));},
-            Ok(None)=>{text(CAT_URL,"");text(CAT_HASH,"");text(CAT_STATE,tr("Нажмите «Получить VHDX с сайта» или укажите собственную ссылку и SHA-256.","Натисніть «Отримати VHDX із сайту» або вкажіть власне посилання та SHA-256.","Get VHDX from website or enter your own trusted URL + SHA-256."));},
+            Ok(None)=>{text(CAT_URL,"");text(CAT_HASH,"");text(CAT_STATE,tr("Получите VHDX с сайта или введите HTTPS/MEGA и SHA-256.","Отримайте VHDX із сайту або введіть HTTPS/MEGA та SHA-256.","Get VHDX from website or enter trusted HTTPS/MEGA + SHA-256."));},
             Err(e)=>{text(CAT_URL,"");text(CAT_HASH,"");text(CAT_STATE,&format!("Catalog: {e}"));}
         }
     }
@@ -1150,7 +1151,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                 if (101..=108).contains(&id){select(h,id);}
                 else if id==HV_DOWNLOAD{if (*APP).worker.is_none(){select(h,108);}}
                 else if (CAT_WIN10..=CAT_21H2).contains(&id){if (*APP).worker.is_none(){let t=id-CAT_WIN10+102;(*APP).selected_hv=t;(*APP).lab_hv=0;text(HV_CAP,if t==102{"40"}else{"64"});text(HV_STATE,"");update_view();}}
-                else if id==CAT_SAVE{if (*APP).worker.is_none(){let url=input(CAT_URL);let hash=input(CAT_HASH);if MessageBoxW(h,wide(tr("Сохранить доверенную ссылку на образ, который вы вправе использовать? Ссылка хранится только локально; не вставляйте секреты.","Зберегти довірене посилання на образ, який ви маєте право використовувати? Посилання зберігається локально; не вставляйте секрети.","Save this authorized image source locally? Do not include secrets.")).as_ptr(),wide("WSM Image Catalog").as_ptr(),0x124)==6{match catalog::save(mode((*APP).selected_hv),url.trim(),hash.trim()){Ok(_)=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}}}
+                else if id==CAT_SAVE{if (*APP).worker.is_none(){let url=input(CAT_URL);let hash=input(CAT_HASH);if MessageBoxW(h,wide(tr("Сохранить доверенную HTTPS или публичную MEGA-ссылку на образ, который вы вправе использовать? Ссылка хранится только локально; не вставляйте пароли или ключи аккаунта.","Зберегти довірене HTTPS або публічне MEGA-посилання? Посилання зберігається локально; не вставляйте паролі чи ключі облікового запису.","Save this authorized HTTPS or public MEGA image source locally? Do not include passwords or account keys.")).as_ptr(),wide("WSM Image Catalog").as_ptr(),0x124)==6{match catalog::save(mode((*APP).selected_hv),url.trim(),hash.trim()){Ok(_)=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}}}
                 else if id==CAT_CLEAR{if (*APP).worker.is_none()&&MessageBoxW(h,wide(tr("Убрать сохранённую ссылку? VHDX и VM останутся.","Видалити збережене посилання? VHDX та VM залишаться.","Clear the saved link? VHDX and VM files stay unchanged.")).as_ptr(),wide("WSM Image Catalog").as_ptr(),0x124)==6{match catalog::clear(mode((*APP).selected_hv)){Ok(())=>{(*APP).catalog_mode=0;catalog_refresh();},Err(e)=>message(h,&e)}}}
                 else if id==CAT_REMOTE{if let Err(e)=start_worker(h,CAT_REMOTE){message(h,&e);}}
                 else if matches!(id,CAT_GET|CAT_FILE|CAT_IMPORT|CAT_EXPORT){let op=match id{CAT_GET if input(CAT_URL).trim().is_empty()&&input(CAT_HASH).trim().is_empty()=>CAT_REMOTE,CAT_GET=>TOOL_PREP_VHDX,CAT_FILE=>TOOL_VHDX,CAT_IMPORT=>HV_IMPORT,_=>CAT_EXPORT};if let Err(e)=start_worker(h,op){message(h,&e);}}
@@ -1179,7 +1180,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
                         GO_BACKEND|GO_LAB|HV_IMPORT|HV_MEDIA|HV_GET|HV_READY|HV_STOP|HV_EMERGENCY|LAB_EMERGENCY|HV_COMPACT|HV_RESTORE|HV_REFRESH|HV_SWITCHES|TOOL_VHDX|TOOL_WIM|TOOL_ESD|DBI_SCAN|DBI_BUILD|CLEAN_BASE|HV_CHECK|TOOL_PREP_VHDX=>start_worker(h,id).map_err(|e|io::Error::new(io::ErrorKind::Other,e)),
                         OPEN_DATA=>hyper::root().map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|p|{let dir=p.parent().unwrap_or(&p);fs::create_dir_all(dir)?;launch(h,dir,"")}),
                         PROFILE_FOLDER=>hyper::profile_folder(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|dir|{hyper::safe_dir(&dir).map_err(|e|io::Error::new(io::ErrorKind::Other,e))?;launch(h,&dir,"")}),
-                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.10\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
+                        COPY_DIAG=>{let diag=format!("Windows Sandbox Manager Rust 3.3.0-rc.11\n{}\nTarget: {}\nLast operation: {}\nLast error: {}",input(HOST),name((*APP).operation_target),(*APP).last_status,(*APP).last_error);copy_clip(h,&diag).map(|_|message(h,tr("Диагностика скопирована. Проверьте личные пути перед отправкой.","Діагностику скопійовано. Перевірте особисті шляхи перед надсиланням.","Diagnostics copied. Review private paths before sharing.")))},
                         LAB_COMMAND=>audit_help(h),
                         GITHUB=>launch(h,Path::new("https://github.com/massedsandbox/WindowsSandboxManager"),""),
                         TOOL_ISO_SOURCE=>download::official_iso_link(mode((*APP).selected_hv)).map_err(|e|io::Error::new(io::ErrorKind::Other,e)).and_then(|url|launch(h,Path::new(url),"")),
@@ -1222,7 +1223,7 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
         let tab=if remember_system&&!guest&&!smoke{pref("rust-system.txt").and_then(|p|p.parse::<usize>().ok()).filter(|i|(101..=104).contains(i)).unwrap_or(101)}else{101};
         let hv=if tab==101{102}else{tab};
         let position=108.0+((tab-101) as f64)*51.0;
-        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.10 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
+        let h=CreateWindowExW(0,class.as_ptr(),wide(if guest{"Malware LAB • Guest observer"}else{"Windows Sandbox Manager 3.3.0-rc.11 • Rust"}).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0x80000000u32 as i32,0x80000000u32 as i32,window.0,window.1,0,0,instance,ptr::null_mut());
         if h==0{message(0,"Не удалось создать окно.");return;}
         let face=wide("Segoe UI");
         let font=CreateFontW(-17,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());
@@ -1258,6 +1259,6 @@ add("BUTTON","",HV_DOWNLOAD,HYPER,WS_TABSTOP|OWNER,286,613,682,32);
     }
 }
 #[cfg(windows)]
-fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!hover::self_test()||!lab::self_test()||!sandbox::self_test()||!native_audit::self_test()||!compat_observer::self_test()||!media::self_test()||!install::self_test()||!hyper::self_test()||!download::self_test()||!catalog::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
+fn main(){let args:Vec<_>=std::env::args().collect();if args.iter().any(|a|a=="--guest-appearance"){std::process::exit(if appearance::apply().is_ok(){0}else{1});}if args.iter().any(|a|a=="--self-test"){let result=if !win::resource_self_test()||!hover::self_test()||!lab::self_test()||!sandbox::self_test()||!native_audit::self_test()||!compat_observer::self_test()||!media::self_test()||!install::self_test()||!hyper::self_test()||!download::self_test()||!mega::self_test()||!catalog::self_test()||!appearance::self_test(){Err("Pure self-tests failed".to_owned())}else{wmi::self_test().and_then(|_|if crate::crypto::self_test(){crate::dbi::self_test()}else{Err("SHA256 self-test failed".into())})};
     if let Err(e)=&result{let _=std::fs::write(std::env::temp_dir().join("wsm-rust-self-test.txt"),e);}
     std::process::exit(if result.is_ok(){0}else{1});}unsafe{win::run(args.iter().any(|a|a=="--guest-lab"||a=="--guest-lab-auto"||a=="--guest-lab-app"),args.iter().any(|a|a=="--ui-smoke-test"),args.iter().any(|a|a=="--guest-lab-auto"),args.iter().any(|a|a=="--guest-lab-app"));}}
