@@ -7,16 +7,16 @@
 A lightweight Windows launcher for the built-in Windows Sandbox and independent Hyper-V virtual machines.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white)
-![Rust 3.3.0-rc.4](https://img.shields.io/badge/Rust-3.3.0--rc.4-orange?style=flat-square&logo=rust&logoColor=white)
+![Rust 3.3.0-rc.5](https://img.shields.io/badge/Rust-3.3.0--rc.5-orange?style=flat-square&logo=rust&logoColor=white)
 ![C%23 2.18](https://img.shields.io/badge/C%23-2.18-512BD4?style=flat-square&logo=dotnet&logoColor=white)
 ![Build](https://github.com/massedsandbox/WindowsSandboxManager/actions/workflows/build.yml/badge.svg)
 
-[![Download Rust](https://img.shields.io/badge/Download-Rust%203.3.0--rc.4%20%7C%201.37%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.4/WindowsSandboxManager_Rust_v3.3.0-rc.4.exe)
+[![Download Rust](https://img.shields.io/badge/Download-Rust%203.3.0--rc.5%20%7C%201.37%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.5/WindowsSandboxManager_Rust_v3.3.0-rc.5.exe)
 [![Download CSharp](https://img.shields.io/badge/Download-C%23%202.18%20%7C%20448%20KiB-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)
 
 [Features](#features) • [Quick start](#quick-start) • [Malware-lab](#malware-lab) • [Build from source](#build-from-source) • [Русский](#русский)
 
-[Rust 3.3.0-rc.4 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.3.0-rc.4) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
+[Rust 3.3.0-rc.5 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.3.0-rc.5) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
 
 </div>
 
@@ -24,7 +24,7 @@ A lightweight Windows launcher for the built-in Windows Sandbox and independent 
 
 ## Choose your edition
 
-| | 🦀 Rust 3.3.0-rc.4 | 💜 C# 2.18 |
+| | 🦀 Rust 3.3.0-rc.5 | 💜 C# 2.18 |
 |:---|:---|:---|
 | Executable | 1.37 MiB | 448 KiB |
 | Interface | Native Win32 | .NET WinForms |
@@ -33,7 +33,7 @@ A lightweight Windows launcher for the built-in Windows Sandbox and independent 
 | Additional Rust compiler or SDK to run | Not required | Not required |
 | Status | Release candidate | Alternative edition |
 
-Rust 3.3.0-rc.4 initialized its main window in **127 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
+Rust 3.3.0-rc.5 initialized its main window in **96 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
 
 ## Features
 
@@ -97,6 +97,8 @@ A defensive monitoring and isolation workspace for Windows guests.
 
 ## Quick start
 
+**Automatic Windows installation (Rust RC5):** choose a Hyper-V profile, set guest RAM, CPU and capacity, then click Download & install (also available in Tools). This downloads English Microsoft Evaluation ISO media, checks space and image metadata before creating a new VM, and starts guest-only Windows Setup. Historical links may expire. DVD boot key, TPM, edition and OOBE may require interaction. No host VHDX/ISO mounting; no host redirections or guest networking during setup. The current Windows 11 download records SHA-256 but has no independent pinned digest. The actual full installation is not tested in CI.
+
 1. Download one **EXE** using the buttons above; no separate backend folder is needed.
 2. Make sure your Windows edition supports the required Windows Sandbox or Hyper-V feature, with hardware virtualization enabled.
 3. Choose a profile, configure resources and launch. The original Sandbox uses the host's Windows version.
@@ -110,7 +112,7 @@ Image download availability and licensing vary. Windows Sandbox Manager does not
 
 ## Build from source
 
-The host implementations live independently in this repository. Rust 3.3.0-rc.4 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
+The host implementations live independently in this repository. Rust 3.3.0-rc.5 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
 
 | Path | Purpose |
 |---|---|
@@ -140,10 +142,11 @@ The Rust build uses native Windows APIs, WMI COM, WinHTTP and DISM for WIM resea
 - Импорт VHDX, загрузка образов и сжатие дисков. В госте может требоваться выбор редакции и первичная настройка; после выключения подтвердите готовность и извлечение DVD.
 - Malware LAB с журналами событий, аварийным отключением и настраиваемыми порогами.
 - Анимации, темы, снег, Liquid Glass, переключение языков и полноэкранный режим.
+- Автоматическое скачивание Windows Evaluation и установка внутри Hyper-V: выберите систему и нажмите «Скачать и установить». Проверка места и отмена до создания VM, без подключения диска к хосту. TPM, загрузка DVD и OOBE могут потребовать действий пользователя.
 - Индикатор операций, отмена подготовки, остановка установки VM, диагностика Hyper-V, папка профиля и копирование ошибок.
 - Готовый VHDX по доверенной HTTPS-ссылке и SHA-256 издателя: проверка образа, подготовка выключенной VM без ISO и без второй полной копии диска. Встроенных проверенных ссылок на готовые образы нет; первый запуск без сети до проверки Windows и отметки готовности.
 
-**[Скачать Rust 3.3.0-rc.4](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.4/WindowsSandboxManager_Rust_v3.3.0-rc.4.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
+**[Скачать Rust 3.3.0-rc.5](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.5/WindowsSandboxManager_Rust_v3.3.0-rc.5.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
 
 Rust — быстрый самостоятельный лаунчер, C# — альтернативная версия. В Rust встроен неизменённый наблюдатель C# 2.18 для запуска только внутри Sandbox; Smart App Control не отключается. Для наблюдения нажмите «Начать наблюдение» в госте. Логи остаются в госте, общей папки для записи нет. Релиз предварительный; полный запуск новой установки в Hyper-V ещё не проверен. Basic Session обязательна, для Windows 11 может потребоваться включить TPM в Hyper-V Manager. Отмена подготовки не удаляет старые данные. Malware LAB не гарантирует абсолютную изоляцию. Dynamic Base Lab не заменяет загрузочный VHDX.
 
