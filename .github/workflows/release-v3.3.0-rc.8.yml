@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.8 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.8.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50619801132 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.8.exe
+          echo 'e47f2d6b4b3d6734905439dad8ce9dbf782a5aa02c61851a97a5535bc270cabf  WindowsSandboxManager_Rust_v3.3.0-rc.8.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.8 WindowsSandboxManager_Rust_v3.3.0-rc.8.exe --target 96098fdf32ab5baff4aa0acede982b9da181c1f4 --title "Windows Sandbox Manager — Rust 3.3.0-rc.8" --prerelease --notes "RC8: verified installer DVD-first boot order, VMConnect opens and is checked before power-on, no focus-stealing success dialog, resume existing setup without recreating, and Microsoft image source links. Windows CI self-tests and UI smoke tests passed. Physical Hyper-V boot still requires validation. Host disk isolation unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.8" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
