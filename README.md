@@ -7,16 +7,16 @@
 A lightweight Windows launcher for the built-in Windows Sandbox and independent Hyper-V virtual machines.
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white)
-![Rust 3.3.0-rc.6](https://img.shields.io/badge/Rust-3.3.0--rc.6-orange?style=flat-square&logo=rust&logoColor=white)
+![Rust 3.3.0-rc.7](https://img.shields.io/badge/Rust-3.3.0--rc.7-orange?style=flat-square&logo=rust&logoColor=white)
 ![C%23 2.18](https://img.shields.io/badge/C%23-2.18-512BD4?style=flat-square&logo=dotnet&logoColor=white)
 ![Build](https://github.com/massedsandbox/WindowsSandboxManager/actions/workflows/build.yml/badge.svg)
 
-[![Download Rust](https://img.shields.io/badge/Download-Rust%203.3.0--rc.6%20%7C%201.39%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.6/WindowsSandboxManager_Rust_v3.3.0-rc.6.exe)
+[![Download Rust](https://img.shields.io/badge/Download-Rust%203.3.0--rc.7%20%7C%201.39%20MiB-CE422B?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.7/WindowsSandboxManager_Rust_v3.3.0-rc.7.exe)
 [![Download CSharp](https://img.shields.io/badge/Download-C%23%202.18%20%7C%20448%20KiB-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)
 
 [Features](#features) • [Quick start](#quick-start) • [Malware-lab](#malware-lab) • [Build from source](#build-from-source) • [Русский](#русский)
 
-[Rust 3.3.0-rc.6 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.3.0-rc.6) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
+[Rust 3.3.0-rc.7 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.3.0-rc.7) · [C# 2.18 release notes](https://github.com/massedsandbox/WindowsSandboxManager/releases/tag/v3.1)
 
 </div>
 
@@ -24,7 +24,7 @@ A lightweight Windows launcher for the built-in Windows Sandbox and independent 
 
 ## Choose your edition
 
-| | 🦀 Rust 3.3.0-rc.6 | 💜 C# 2.18 |
+| | 🦀 Rust 3.3.0-rc.7 | 💜 C# 2.18 |
 |:---|:---|:---|
 | Executable | 1.39 MiB | 448 KiB |
 | Interface | Native Win32 | .NET WinForms |
@@ -33,7 +33,7 @@ A lightweight Windows launcher for the built-in Windows Sandbox and independent 
 | Additional Rust compiler or SDK to run | Not required | Not required |
 | Status | Release candidate | Alternative edition |
 
-Rust 3.3.0-rc.6 initialized its main window in **115 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
+Rust 3.3.0-rc.7 initialized its main window in **113 ms** in a Windows GitHub Actions smoke test. This is a single CI measurement, not a guarantee for every PC. It lazily creates tabs and runs longer operations outside the UI thread. Both editions are built in GitHub Actions.
 
 ## Features
 
@@ -103,7 +103,7 @@ A defensive monitoring and isolation workspace for Windows guests.
 2. Make sure your Windows edition supports the required Windows Sandbox or Hyper-V feature, with hardware virtualization enabled.
 3. Choose a profile, configure resources and launch. The original Sandbox uses the host's Windows version.
 4. For a separate Rust Windows profile, choose Auto-install ISO or Install from ISO. The new isolated VM boots Windows Setup without mounting any guest disk on the host. Press the DVD boot key if prompted, complete edition and account setup where required, check `winver`, shut down, then mark setup complete to eject both installer DVDs. Use Cancel preparation during preparation or Stop VM setup (explicit emergency power-off) after guest Setup starts. Incomplete files are preserved.
-5. Use Basic Session (disable Allow enhanced session mode in Hyper-V Manager settings yourself, or explicitly approve the RC6 host-wide policy change when prompted; WSM first requires all VMs off and verifies the new policy. Decline to cancel. Restore the setting manually if needed). Run Hyper-V management operations as administrator when required. Windows 11 may require enabling virtual TPM for that VM in Hyper-V Manager, then pressing Start VM. No security or licensing bypass.
+5. Use Basic Session (disable Allow enhanced session mode in Hyper-V Manager settings yourself, or explicitly approve the host-wide policy change when prompted; WSM first requires all VMs off and verifies the new policy. Decline to cancel. Restore the setting manually if needed). Run Hyper-V management operations as administrator when required. Windows 11 may require enabling virtual TPM for that VM in Hyper-V Manager, then pressing Start VM. No security or licensing bypass.
 
 Image download availability and licensing vary. Windows Sandbox Manager does not ship Windows ISO files, activation keys or licenses.
 
@@ -112,7 +112,7 @@ Image download availability and licensing vary. Windows Sandbox Manager does not
 
 ## Build from source
 
-The host implementations live independently in this repository. Rust 3.3.0-rc.6 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
+The host implementations live independently in this repository. Rust 3.3.0-rc.7 embeds the exact released C# 2.18 EXE for optional guest-only monitoring compatibility; it is not a separately installed backend. See [embedded observer provenance](Rust/embedded/README.md).
 
 | Path | Purpose |
 |---|---|
@@ -146,9 +146,9 @@ The Rust build uses native Windows APIs, WMI COM, WinHTTP and DISM for WIM resea
 - Индикатор операций, отмена подготовки, остановка установки VM, диагностика Hyper-V, папка профиля и копирование ошибок.
 - Готовый VHDX по доверенной HTTPS-ссылке и SHA-256 издателя: проверка образа, подготовка выключенной VM без ISO и без второй полной копии диска. Встроенных проверенных ссылок на готовые образы нет; первый запуск без сети до проверки Windows и отметки готовности.
 
-**[Скачать Rust 3.3.0-rc.6](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.6/WindowsSandboxManager_Rust_v3.3.0-rc.6.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
+**[Скачать Rust 3.3.0-rc.7](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.3.0-rc.7/WindowsSandboxManager_Rust_v3.3.0-rc.7.exe)** · **[Скачать C# 2.18](https://github.com/massedsandbox/WindowsSandboxManager/releases/download/v3.1/WindowsSandboxManager_CSharp_v2.18.exe)**
 
-Rust — быстрый самостоятельный лаунчер, C# — альтернативная версия. В Rust встроен неизменённый наблюдатель C# 2.18 для запуска только внутри Sandbox; Smart App Control не отключается. Для наблюдения нажмите «Начать наблюдение» в госте. Логи остаются в госте, общей папки для записи нет. Релиз предварительный; полный запуск новой установки в Hyper-V ещё не проверен. Basic Session обязательна: если политика расширенного сеанса включена, RC6 предлагает отключить её для всех VM только после явного подтверждения и проверки, что все VM выключены; настройку можно восстановить вручную. Для для Windows 11 может потребоваться включить TPM в Hyper-V Manager. Отмена подготовки не удаляет старые данные. Malware LAB не гарантирует абсолютную изоляцию. Dynamic Base Lab не заменяет загрузочный VHDX.
+Rust — быстрый самостоятельный лаунчер, C# — альтернативная версия. В Rust встроен неизменённый наблюдатель C# 2.18 для запуска только внутри Sandbox; Smart App Control не отключается. Для наблюдения нажмите «Начать наблюдение» в госте. Логи остаются в госте, общей папки для записи нет. Релиз предварительный; полный запуск новой установки в Hyper-V ещё не проверен. Basic Session обязательна: если политика расширенного сеанса включена, лаунчер предлагает отключить её для всех VM только после явного подтверждения и проверки, что все VM выключены; настройку можно восстановить вручную. Для Windows 11 может потребоваться включить TPM в Hyper-V Manager. Отмена подготовки не удаляет старые данные. Malware LAB не гарантирует абсолютную изоляцию. Dynamic Base Lab не заменяет загрузочный VHDX.
 
 ---
 
@@ -159,3 +159,10 @@ Made by [massed](https://github.com/massedsandbox) · [Report a bug or suggest a
 Independent project — not affiliated with Microsoft.
 
 </div>
+
+### RC7 stability update
+
+- Handles both WMI SAFEARRAY(BSTR) and SAFEARRAY(VARIANT) (8204), including strict element validation.
+- Correct checkpoint deletion parameter, disabled automatic VM startup and corrected allocated-size checking.
+- Explicit retry creates a new profile directory, preserving failed preparation files and any registered VM; all VMs must be off. Pinned ISO cache is reverified before reuse.
+- New multi-size icon; Windows self-tests and UI smoke tests passed. Real Hyper-V installation remains unverified.
