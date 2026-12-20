@@ -1,0 +1,29 @@
+name: Publish Rust 3.3.0-rc.7 release candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v3.3.0-rc.7.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify the tested EXE
+        run: |
+          set -euo pipefail
+          gh run download 50618685669 --name WindowsSandboxManager-Rust-v3.1-Standalone --dir rust
+          cp rust/WindowsSandboxManagerRust.exe WindowsSandboxManager_Rust_v3.3.0-rc.7.exe
+          echo '00a5897a0a0ff3764f688fd7a97b8557241a7af07eec94d195bdf96f997beb6d  WindowsSandboxManager_Rust_v3.3.0-rc.7.exe' | sha256sum --check
+      - name: Publish prerelease
+        run: |
+          set -euo pipefail
+          gh release create v3.3.0-rc.7 WindowsSandboxManager_Rust_v3.3.0-rc.7.exe --target 08203b593fb305731765bb7fdd64007741c325fe --title "Windows Sandbox Manager — Rust 3.3.0-rc.7" --prerelease --notes "RC7: WMI type 8204 SAFEARRAY fixes, safe preparation retries, pinned ISO reuse, checkpoint fix, and new application icon. Windows CI self-tests and UI smoke tests passed. Physical Hyper-V guest installation still requires validation. Host disk isolation unchanged."
+          gh api "repos/$GH_REPO/releases/tags/v3.3.0-rc.7" --jq '{url: .html_url, draft: .draft, assets: [.assets[] | {name, digest, browser_download_url}]}'
